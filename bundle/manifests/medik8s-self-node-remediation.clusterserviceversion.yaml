@@ -446,7 +446,6 @@ spec:
     name: Medik8s
     url: https://www.medik8s.io/
   version: 99.9.9
-  replaces: medik8s-self-node-remediation.v5.8.0
   webhookdefinitions:
   - admissionReviewVersions:
     - v1
