@@ -58,8 +58,10 @@ export PREVIOUS_VERSION ?= $(DEFAULT_PREVIOUS_VERSION)
 # Lower bound for the skipRange field in the CSV, should be set to the oldest supported version
 SKIP_RANGE_LOWER ?= $(DEFAULT_SKIP_RANGE_LOWER)
 # NO_REPLACES omits the CSV / catalog "replaces" field for a clean-root release that has no
-# in-package predecessor.
-NO_REPLACES ?= false
+# in-package predecessor. This defaults to true while the package is being renamed from
+# "self-node-remediation" to "medik8s-self-node-remediation": the renamed package has no
+# in-package predecessor, so there is no prior version for "replaces" to point at.
+NO_REPLACES ?= true
 export VERSION
 
 CHANNELS ?= stable
