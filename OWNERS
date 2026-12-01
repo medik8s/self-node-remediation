@@ -2,7 +2,6 @@ filters:
   .*:
     approvers:
     - mshitrit
-    - slintes
     - razo7
     - beekhof
     - clobrano
@@ -14,7 +13,6 @@ filters:
     - RanWurmbrand
     reviewers:
     - mshitrit
-    - slintes
     - razo7
     - beekhof
     - clobrano
@@ -24,4 +22,6 @@ filters:
     - abrugaro
     - eemcmullan
     - RanWurmbrand
+    emeritus_approvers:
+    - slintes
 options: {}
