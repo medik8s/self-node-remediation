@@ -97,7 +97,7 @@ Kubernetes version → **`IsOutOfServiceTaintSupported`** / **`IsOutOfServiceTai
 
 ### `internal/utils/annotations.go`
 
-Node annotations **`is-reboot-capable.self-node-remediation.medik8s.io`**, **`self-node-remediation.medik8s.io/watchdog-timeout`**.
+Node annotations **`is-reboot-capable.self-node-remediation.medik8s.io`**, **`self-node-remediation.medik8s.io/watchdog-timeout`**, **`watchdog-mode.self-node-remediation.medik8s.io`**.
 
 ---
 
