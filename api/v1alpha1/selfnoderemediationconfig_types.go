@@ -200,11 +200,12 @@ type SelfNodeRemediationConfigSpec struct {
 	PeerTopologyKey string `json:"peerTopologyKey,omitempty"`
 
 	// RequireBootIDChange makes the manager release an unhealthy node's workloads only once the node proves that it
-	// rebooted: its status.nodeInfo.bootID must differ from the one recorded when the reboot was prepared, in addition
-	// to the safe time to assume the node rebooted having passed. Without it, the workloads are released on the safe
-	// time alone, so a node that is still running at that time (a reboot that failed, an agent that died after the
-	// reboot was prepared) can end up running the same workload twice. With it, a node that never comes back keeps
-	// its workloads until NodeHealthCheck times the remediation out, so someone has to act on it.
+	// rebooted: its status.nodeInfo.bootID must differ from the one recorded when the reboot was prepared. The proof
+	// releases the workloads as soon as it is there, also before the safe time to assume the node rebooted has passed,
+	// and the safe time alone never does. Without this setting, the workloads are released on the safe time alone, so
+	// a node that is still running at that time (a reboot that failed, an agent that died after the reboot was
+	// prepared) can end up running the same workload twice. With it, a node that never comes back keeps its workloads
+	// until NodeHealthCheck times the remediation out, so someone has to act on it.
 	// ArmWatchdogOnlyForReboot requires this setting: with the watchdog device closed until a reboot is decided, this
 	// gate is what holds the workloads of a node whose agent died after its reboot was prepared and that never
 	// rebooted. A node that reports no boot ID is released only by its agent's confirmation

@@ -56,6 +56,7 @@ var _ = Describe("Annotation updater", func() {
 				annotations := getAnnotations(g)
 				g.Expect(annotations).To(HaveKeyWithValue(utils.IsRebootCapableAnnotation, "true"))
 				g.Expect(annotations).To(HaveKeyWithValue(utils.WatchdogTimeoutSecondsAnnotation, "1"))
+				g.Expect(annotations).To(HaveKeyWithValue(utils.WatchdogModeAnnotation, utils.WatchdogModeArmed))
 			}, 1*time.Second, 100*time.Millisecond).Should(Succeed())
 		})
 	})
@@ -83,6 +84,7 @@ var _ = Describe("Annotation updater", func() {
 				annotations := getAnnotations(g)
 				g.Expect(annotations).To(HaveKeyWithValue(utils.IsRebootCapableAnnotation, "true"))
 				g.Expect(annotations).To(HaveKeyWithValue(utils.WatchdogTimeoutSecondsAnnotation, "1"))
+				g.Expect(annotations).To(HaveKeyWithValue(utils.WatchdogModeAnnotation, utils.WatchdogModeStandby))
 			}, 1*time.Second, 100*time.Millisecond).Should(Succeed())
 			Expect(wd.StartCount()).To(BeZero())
 		})
@@ -113,6 +115,28 @@ var _ = Describe("Annotation updater", func() {
 			annotations := getAnnotations(Default)
 			Expect(annotations).To(HaveKeyWithValue(utils.IsRebootCapableAnnotation, "false"))
 			Expect(annotations).To(HaveKeyWithValue(utils.WatchdogTimeoutSecondsAnnotation, "0"))
+			Expect(annotations).To(HaveKeyWithValue(utils.WatchdogModeAnnotation, utils.WatchdogModeMalfunction))
+		})
+	})
+
+	Context("no watchdog device", func() {
+		BeforeEach(func() {
+			Expect(os.Setenv(watchdog.IsSoftwareRebootEnabledEnvVar, "true")).To(Succeed())
+			DeferCleanup(os.Unsetenv, watchdog.IsSoftwareRebootEnabledEnvVar)
+		})
+
+		It("should remove a watchdog mode left by an earlier agent", func(ctx SpecContext) {
+			node := &v1.Node{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, node)).To(Succeed())
+			node.Annotations = map[string]string{utils.WatchdogModeAnnotation: utils.WatchdogModeArmed}
+			Expect(k8sClient.Update(ctx, node)).To(Succeed())
+
+			updater := utils.NewAnnotationUpdater(nil, nodeName, k8sClient, k8sClient)
+			Expect(updater.Start(ctx)).To(Succeed())
+
+			annotations := getAnnotations(Default)
+			Expect(annotations).To(HaveKeyWithValue(utils.IsRebootCapableAnnotation, "true"))
+			Expect(annotations).NotTo(HaveKey(utils.WatchdogModeAnnotation))
 		})
 	})
 

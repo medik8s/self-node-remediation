@@ -318,7 +318,7 @@ var _ = Describe("SNR Controller", func() {
 
 				It("records the boot ID, and releases the node's resources only once the boot ID changes", func() {
 					verifyTimeHasBeenRebootedExists(snr)
-					Expect(snr.Status.NodeBootID).To(Equal(bootIDBeforeReboot))
+					Expect(snr.Status.BeforeBootID).To(Equal(bootIDBeforeReboot))
 
 					verifyWatchdogTriggered()
 
@@ -349,7 +349,7 @@ var _ = Describe("SNR Controller", func() {
 
 					It("waits for the boot ID change once both watchdog options are turned on after the preparation", func() {
 						verifyTimeHasBeenRebootedExists(snr)
-						Expect(snr.Status.NodeBootID).To(Equal(bootIDBeforeReboot))
+						Expect(snr.Status.BeforeBootID).To(Equal(bootIDBeforeReboot))
 						Expect(snr.Status.RebootProofRequired).To(HaveValue(BeFalse()))
 
 						// the agent DaemonSet rolls on the update and the replacement agent keeps the watchdog closed, so
@@ -386,7 +386,7 @@ var _ = Describe("SNR Controller", func() {
 
 				It("records the node's UID, and keeps the node's resources when another node comes up under the same name", func() {
 					verifyTimeHasBeenRebootedExists(snr)
-					Expect(snr.Status.NodeBootID).To(Equal(bootIDBeforeReboot))
+					Expect(snr.Status.BeforeBootID).To(Equal(bootIDBeforeReboot))
 					Expect(snr.Status.NodeUID).ToNot(BeEmpty())
 					remediatedNodeUID := snr.Status.NodeUID
 
@@ -465,7 +465,7 @@ var _ = Describe("SNR Controller", func() {
 
 				It("takes the agent's confirmation as proof of the reboot and releases the node's resources", func() {
 					verifyTimeHasBeenRebootedExists(snr)
-					Expect(snr.Status.NodeBootID).To(Equal(bootIDBeforeReboot))
+					Expect(snr.Status.BeforeBootID).To(Equal(bootIDBeforeReboot))
 
 					By("Verify that the agent did not reboot the node again, and recorded that it already rebooted")
 					verifyWatchdogNotTriggered()
@@ -495,7 +495,7 @@ var _ = Describe("SNR Controller", func() {
 				// said at preparation, and a node whose agent kept the device closed was not reset when the agent died
 				It("keeps the node's resources after the safe time until the agent confirms the reboot", func() {
 					verifyTimeHasBeenRebootedExists(snr)
-					Expect(snr.Status.NodeBootID).To(BeEmpty())
+					Expect(snr.Status.BeforeBootID).To(BeEmpty())
 					Expect(snr.Status.RebootProofRequired).To(HaveValue(BeFalse()))
 
 					verifyWatchdogTriggered()
@@ -528,7 +528,7 @@ var _ = Describe("SNR Controller", func() {
 
 				It("keeps waiting for the agent's confirmation when the watchdog arming option is turned on after the preparation", func() {
 					verifyTimeHasBeenRebootedExists(snr)
-					Expect(snr.Status.NodeBootID).To(BeEmpty())
+					Expect(snr.Status.BeforeBootID).To(BeEmpty())
 					Expect(snr.Status.RebootProofRequired).To(HaveValue(BeFalse()))
 
 					// the agent DaemonSet rolls on the update, and the replacement agent keeps the watchdog closed: the
@@ -574,7 +574,7 @@ var _ = Describe("SNR Controller", func() {
 
 					It("keeps waiting for the agent's confirmation after both watchdog options are turned off", func() {
 						verifyTimeHasBeenRebootedExists(snr)
-						Expect(snr.Status.NodeBootID).To(BeEmpty())
+						Expect(snr.Status.BeforeBootID).To(BeEmpty())
 						Expect(snr.Status.RebootProofRequired).To(HaveValue(BeTrue()))
 
 						// the two updates an operator would make, without the DaemonSet rollout between them: the node's
@@ -624,7 +624,7 @@ var _ = Describe("SNR Controller", func() {
 
 						It("takes the agent's confirmation as proof of the reboot and releases the node's resources", func() {
 							verifyTimeHasBeenRebootedExists(snr)
-							Expect(snr.Status.NodeBootID).To(BeEmpty())
+							Expect(snr.Status.BeforeBootID).To(BeEmpty())
 
 							By("Verify that the agent did not reboot the node again, and recorded that it already rebooted")
 							verifyWatchdogNotTriggered()

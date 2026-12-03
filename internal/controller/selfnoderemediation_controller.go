@@ -520,15 +520,31 @@ func (r *SelfNodeRemediationReconciler) handlePreRebootCompletedPhase(node *core
 }
 
 func (r *SelfNodeRemediationReconciler) waitForNodeRebooted(node *corev1.Node, snr *v1alpha1.SelfNodeRemediation, snrConfig *v1alpha1.SelfNodeRemediationConfig) (ctrl.Result, error) {
+	// a remediation prepared with the watchdog armed only for the reboot waits for proof of the reboot whatever the
+	// configuration says now: its node's agent kept the watchdog closed, so a node whose agent died was not reset
+	proofRequired := snrConfig.Spec.RequireBootIDChange || isRebootProofRequired(snr.Status, snrConfig)
+
 	wasRebooted, timeLeft := r.wasNodeRebooted(snr)
 	if !wasRebooted {
+		// the safe time stands in for proof of the reboot, it adds nothing to it: a node that already proved its
+		// reboot is released now, before its workloads start on it again only to be removed when the safe time ends
+		if proofRequired && isRemediatedNode(snr.Status, node) && isNodeRebootConfirmed(snr.Status, node.Status.NodeInfo.BootID) {
+			r.logger.Info("The node proved that it rebooted before TimeAssumedRebooted, not waiting for it", "node name", node.Name,
+				"boot ID before reboot", snr.Status.BeforeBootID, "current boot ID", node.Status.NodeInfo.BootID,
+				"confirmed at", snr.Status.NodeRebootConfirmedAt, "time left", timeLeft)
+			rebootCompleted := string(rebootCompletedPhase)
+			snr.Status.Phase = &rebootCompleted
+			return ctrl.Result{}, nil
+		}
 		r.logger.Info("Node didn't reboot yet, waiting for it to reboot", "node name", node.Name, "time left", timeLeft)
+		// nodes are not watched: when proof can release the node early, look for it before the safe time ends
+		if proofRequired && timeLeft > BootIDRecheckInterval {
+			timeLeft = BootIDRecheckInterval
+		}
 		return ctrl.Result{RequeueAfter: timeLeft}, nil
 	}
 
-	// a remediation prepared with the watchdog armed only for the reboot waits for proof of the reboot whatever the
-	// configuration says now: its node's agent kept the watchdog closed, so a node whose agent died was not reset
-	if snrConfig.Spec.RequireBootIDChange || isRebootProofRequired(snr.Status, snrConfig) {
+	if proofRequired {
 		// a Node object with the same name but another UID is another node, which may have replaced the remediated
 		// one while the latter still runs: nothing it reports proves the reboot
 		if !isRemediatedNode(snr.Status, node) {
@@ -544,7 +560,7 @@ func (r *SelfNodeRemediationReconciler) waitForNodeRebooted(node *corev1.Node, s
 			// running, or it has not come back yet. Nodes are not watched, so look again later; a node that never
 			// comes back keeps its resources.
 			r.logger.Info("TimeAssumedRebooted is old, but the node did not report a new boot ID and its agent did not confirm a reboot yet, waiting for it to reboot",
-				"node name", node.Name, "boot ID before reboot", snr.Status.NodeBootID, "current boot ID", currentBootID,
+				"node name", node.Name, "boot ID before reboot", snr.Status.BeforeBootID, "current boot ID", currentBootID,
 				"recheck interval", BootIDRecheckInterval)
 			return ctrl.Result{RequeueAfter: BootIDRecheckInterval}, nil
 		}
@@ -553,7 +569,7 @@ func (r *SelfNodeRemediationReconciler) waitForNodeRebooted(node *corev1.Node, s
 				"confirmed at", snr.Status.NodeRebootConfirmedAt)
 		} else {
 			r.logger.Info("The node reports a new boot ID, it has rebooted", "node name", node.Name,
-				"boot ID before reboot", snr.Status.NodeBootID, "current boot ID", currentBootID)
+				"boot ID before reboot", snr.Status.BeforeBootID, "current boot ID", currentBootID)
 		}
 	}
 
@@ -657,7 +673,7 @@ func isNodeRebootConfirmed(status v1alpha1.SelfNodeRemediationStatus, currentBoo
 	if status.NodeRebootConfirmedAt != nil {
 		return true
 	}
-	return status.NodeBootID != "" && currentBootID != "" && currentBootID != status.NodeBootID
+	return status.BeforeBootID != "" && currentBootID != "" && currentBootID != status.BeforeBootID
 }
 
 // isRebootProofRequired tells whether the remediation may only be released on proof of the reboot: what
@@ -722,7 +738,7 @@ func (r *SelfNodeRemediationReconciler) recordNodeIdentity(node *corev1.Node, sn
 		snr.Status.NodeUID = string(node.UID)
 		r.logger.Info("recorded the node's UID before the reboot", "node name", node.Name, "UID", node.UID)
 	}
-	if snr.Status.NodeBootID != "" {
+	if snr.Status.BeforeBootID != "" {
 		return
 	}
 	bootID := node.Status.NodeInfo.BootID
@@ -730,7 +746,7 @@ func (r *SelfNodeRemediationReconciler) recordNodeIdentity(node *corev1.Node, sn
 		r.logger.Info("the node reports no boot ID, its reboot cannot be confirmed by a boot ID change", "node name", node.Name)
 		return
 	}
-	snr.Status.NodeBootID = bootID
+	snr.Status.BeforeBootID = bootID
 	r.logger.Info("recorded the node's boot ID before the reboot", "node name", node.Name, "boot ID", bootID)
 }
 

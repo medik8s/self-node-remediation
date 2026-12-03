@@ -2,6 +2,9 @@ package controller
 
 import (
 	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +33,7 @@ func TestIsNodeRebootConfirmed(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			status := v1alpha1.SelfNodeRemediationStatus{NodeBootID: tc.recorded, NodeRebootConfirmedAt: tc.confirmed}
+			status := v1alpha1.SelfNodeRemediationStatus{BeforeBootID: tc.recorded, NodeRebootConfirmedAt: tc.confirmed}
 			if got := isNodeRebootConfirmed(status, tc.current); got != tc.expected {
 				t.Errorf("recorded %q, confirmed %v, current %q: expected %v, got %v", tc.recorded, tc.confirmed != nil, tc.current, tc.expected, got)
 			}
@@ -83,6 +86,68 @@ func TestIsRebootProofRequired(t *testing.T) {
 			snrConfig.Spec.ArmWatchdogOnlyForReboot = tc.armedNow
 			if got := isRebootProofRequired(status, snrConfig); got != tc.expected {
 				t.Errorf("pinned %v, armed now %v: expected %v, got %v", tc.pinned, tc.armedNow, tc.expected, got)
+			}
+		})
+	}
+}
+
+// TestWaitForNodeRebootedBeforeSafeTime covers the time before timeAssumedRebooted: proof of the reboot releases the
+// node at once when proof is required, and nothing else does
+func TestWaitForNodeRebootedBeforeSafeTime(t *testing.T) {
+	now := metav1.Now()
+	testCases := []struct {
+		name          string
+		proofRequired bool
+		currentUID    string
+		currentBootID string
+		confirmed     *metav1.Time
+		expectRelease bool
+	}{
+		{name: "proof required, new boot ID", proofRequired: true, currentUID: "uid-1", currentBootID: "boot-2", expectRelease: true},
+		{name: "proof required, agent confirmed the reboot", proofRequired: true, currentUID: "uid-1", currentBootID: "boot-1", confirmed: &now, expectRelease: true},
+		{name: "proof required, boot ID unchanged", proofRequired: true, currentUID: "uid-1", currentBootID: "boot-1", expectRelease: false},
+		{name: "proof required, new boot ID on a node that replaced it under the same name", proofRequired: true, currentUID: "uid-2", currentBootID: "boot-2", expectRelease: false},
+		{name: "proof not required, new boot ID, the safe time alone decides", proofRequired: false, currentUID: "uid-1", currentBootID: "boot-2", expectRelease: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &SelfNodeRemediationReconciler{logger: logr.Discard()}
+			safeTime := metav1.NewTime(time.Now().Add(time.Hour))
+			preReboot := string(preRebootCompletedPhase)
+			snr := &v1alpha1.SelfNodeRemediation{}
+			snr.Status = v1alpha1.SelfNodeRemediationStatus{
+				Phase:                 &preReboot,
+				TimeAssumedRebooted:   &safeTime,
+				BeforeBootID:          "boot-1",
+				NodeUID:               "uid-1",
+				NodeRebootConfirmedAt: tc.confirmed,
+			}
+			node := &corev1.Node{}
+			node.UID = types.UID(tc.currentUID)
+			node.Status.NodeInfo.BootID = tc.currentBootID
+			snrConfig := &v1alpha1.SelfNodeRemediationConfig{}
+			snrConfig.Spec.RequireBootIDChange = tc.proofRequired
+
+			result, err := r.waitForNodeRebooted(node, snr, snrConfig)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			released := *snr.Status.Phase == string(rebootCompletedPhase)
+			if released != tc.expectRelease {
+				t.Errorf("expected release %v, got phase %q", tc.expectRelease, *snr.Status.Phase)
+			}
+			if tc.expectRelease {
+				return
+			}
+			if result.RequeueAfter <= 0 {
+				t.Errorf("a node that is not released must be looked at again, got %v", result.RequeueAfter)
+			}
+			// nodes are not watched: with proof required the manager must look for it before the safe time ends
+			if tc.proofRequired && result.RequeueAfter > BootIDRecheckInterval {
+				t.Errorf("expected a recheck within %v, got %v", BootIDRecheckInterval, result.RequeueAfter)
+			}
+			if !tc.proofRequired && result.RequeueAfter <= BootIDRecheckInterval {
+				t.Errorf("without proof required the wait is the safe time, got %v", result.RequeueAfter)
 			}
 		})
 	}
