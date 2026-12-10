@@ -1,0 +1,22 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: selfnoderemediation-namespace-prefix
+spec:
+  validationActions: ["Deny"]
+  failurePolicy: Fail
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["self-node-remediation.medik8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["selfnoderemediations"]
+  validations:
+    - expression: "request.namespace.startsWith('openshift-workload-availability')"
+      messageExpression: >-
+        'SelfNodeRemediation can only be created in a namespace starting with "openshift-workload-availability", not in "' + request.namespace + '"'
+      reason: Forbidden
