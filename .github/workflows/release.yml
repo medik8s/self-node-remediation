@@ -17,6 +17,9 @@ on:
      previous_version:
        description: "The previous version, used for the CVS's `replaces` field, without the leading `v`"
        required: true
+     skip_range_lower:
+       description: "Lower bound for the skipRange field in the CSV, should be set to the oldest supported version, without the leading `v`"
+       required: false
      ocp_version:
        description: "The target OCP version for the release (mandatory for create_okd_release_pr option)"
        required: false
@@ -98,6 +101,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       previous_version: ${{ inputs.previous_version }}
+      skip_range_lower: ${{ inputs.skip_range_lower }}
       community: 'K8S'
       make_targets: "bundle-community-k8s"
       checkout_ref: ${{ inputs.checkout_ref }}
@@ -108,6 +112,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       previous_version: ${{ inputs.previous_version }}
+      skip_range_lower: ${{ inputs.skip_range_lower }}
       ocp_version: ${{ inputs.ocp_version }}
       community: 'OKD'
       make_targets: "bundle-community-okd"
