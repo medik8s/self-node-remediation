@@ -1,0 +1,31 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: selfnoderemediation-namespace-prefix
+spec:
+  # Fail closed: if the CEL expression errors, reject the request.
+  failurePolicy: Fail
+  matchConstraints:
+    # Equivalent (the default) also catches requests made through any
+    # other served version of the same resource.
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["self-node-remediation.medik8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["selfnoderemediations"]
+  validations:
+    - expression: "request.namespace.startsWith('openshift-workload-availability')"
+      messageExpression: >-
+        'SelfNodeRemediation can only be created in a namespace starting with "openshift-workload-availability", not in "' + request.namespace + '"'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: selfnoderemediation-namespace-prefix
+spec:
+  policyName: selfnoderemediation-namespace-prefix
+  # Start with [Warn, Audit] to observe, then switch to [Deny] to enforce.
+  validationActions: ["Deny"]
