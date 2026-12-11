@@ -1,0 +1,83 @@
+# Gatekeeper equivalent of selfnoderemediation-namespace-kyverno.yaml /
+# selfnoderemediation-namespace-vap.yaml.
+#
+# Apply in two steps: the ConstraintTemplate creates the K8sSnrNamespacePrefix
+# CRD, which must exist before the Constraint can be created:
+#
+#   oc apply -f selfnoderemediation-namespace-gatekeeper.yaml   # Constraint fails: "no matches for kind"
+#   oc wait --for=jsonpath='{.status.created}'=true constrainttemplate/k8ssnrnamespaceprefix --timeout=60s
+#   oc apply -f selfnoderemediation-namespace-gatekeeper.yaml
+#
+# Rego is written in v0 syntax so it works on older Gatekeeper releases.
+---
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8ssnrnamespaceprefix
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sSnrNamespacePrefix
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            allowedNamespacePrefixes:
+              description: SelfNodeRemediation may only be created in namespaces starting with one of these prefixes.
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8ssnrnamespaceprefix
+
+        # Admission: only CREATE is restricted, same as the VAP/Kyverno policy,
+        # so the operator can still update (e.g. add finalizers to) existing SNRs.
+        applies {
+          input.review.operation == "CREATE"
+        }
+
+        # Audit: Gatekeeper's audit sends reviews with no operation. Reporting
+        # existing SNRs outside the allowed namespaces is useful (they are not
+        # blocked or modified; they only show up in the Constraint's status).
+        applies {
+          not input.review.operation
+        }
+
+        # Prefer the request namespace; fall back to the object's namespace
+        # (audit reviews).
+        review_namespace = ns {
+          ns := input.review.namespace
+          ns != ""
+        } else = ns {
+          ns := input.review.object.metadata.namespace
+        }
+
+        namespace_allowed(ns) {
+          prefix := input.parameters.allowedNamespacePrefixes[_]
+          startswith(ns, prefix)
+        }
+
+        violation[{"msg": msg}] {
+          applies
+          ns := review_namespace
+          not namespace_allowed(ns)
+          msg := sprintf("SelfNodeRemediation can only be created in a namespace starting with %v, not in %q", [input.parameters.allowedNamespacePrefixes, ns])
+        }
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sSnrNamespacePrefix
+metadata:
+  name: selfnoderemediation-namespace-prefix
+spec:
+  # Start with "warn" (or "dryrun" for audit-only), then switch to "deny".
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: ["self-node-remediation.medik8s.io"]
+        kinds: ["SelfNodeRemediation"]
+  parameters:
+    allowedNamespacePrefixes:
+      - openshift-workload-availability
