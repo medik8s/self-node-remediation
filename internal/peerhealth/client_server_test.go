@@ -3,6 +3,7 @@ package peerhealth
 import (
 	"context"
 	"fmt"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -11,7 +12,10 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/medik8s/self-node-remediation/v5/api"
 	"github.com/medik8s/self-node-remediation/v5/api/v1alpha1"
@@ -184,3 +188,103 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		})
 	})
 })
+
+// TestServerBootTimeSkip pins the boot-time rule in IsHealthy: a matching SNR
+// is ignored only when the peer's boot time is positive, after the SNR was
+// created and not in the future, which proves the SNR predates the peer's
+// current boot.
+func TestServerBootTimeSkip(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	creation := now.Add(-time.Hour)
+
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	newSNR := func(deleting bool) *v1alpha1.SelfNodeRemediation {
+		snr := &v1alpha1.SelfNodeRemediation{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              nodeName,
+				Namespace:         "default",
+				CreationTimestamp: metav1.NewTime(creation),
+				OwnerReferences: []metav1.OwnerReference{
+					{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+				},
+			},
+		}
+		if deleting {
+			deletedAt := metav1.NewTime(now)
+			snr.DeletionTimestamp = &deletedAt
+			snr.Finalizers = []string{"test/finalizer"}
+		}
+		return snr
+	}
+
+	tests := []struct {
+		name     string
+		deleting bool
+		bootTime int64
+		want     api.HealthCheckResponseCode
+	}{
+		{
+			name:     "zero boot time keeps a matching active SNR unhealthy",
+			bootTime: 0,
+			want:     api.Unhealthy,
+		},
+		{
+			name:     "boot time after SNR creation skips an active SNR",
+			bootTime: creation.Add(time.Minute).UnixNano(),
+			want:     api.Healthy,
+		},
+		{
+			name:     "boot time after SNR creation skips a deleting SNR",
+			deleting: true,
+			bootTime: creation.Add(time.Minute).UnixNano(),
+			want:     api.Healthy,
+		},
+		{
+			name:     "boot time equal to SNR creation keeps the SNR unhealthy",
+			bootTime: creation.UnixNano(),
+			want:     api.Unhealthy,
+		},
+		{
+			name:     "boot time within the creation second keeps the SNR unhealthy",
+			bootTime: creation.Add(500 * time.Millisecond).UnixNano(),
+			want:     api.Unhealthy,
+		},
+		{
+			name:     "boot time before SNR creation keeps a deleting SNR unhealthy",
+			deleting: true,
+			bootTime: creation.Add(-time.Minute).UnixNano(),
+			want:     api.Unhealthy,
+		},
+		{
+			name:     "boot time in the future keeps the SNR unhealthy",
+			bootTime: now.Add(time.Hour).UnixNano(),
+			want:     api.Unhealthy,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSNR(tc.deleting)).Build()
+			var stored v1alpha1.SelfNodeRemediation
+			if err := c.Get(context.Background(), client.ObjectKey{Name: nodeName, Namespace: "default"}, &stored); err != nil {
+				t.Fatalf("reading back the fixture SNR: %v", err)
+			}
+			if !stored.CreationTimestamp.Time.Equal(creation) {
+				t.Fatalf("fixture lost CreationTimestamp: stored %v, want %v", stored.CreationTimestamp.Time, creation)
+			}
+			s := &Server{c: c, reader: c, log: ctrl.Log.WithName("test"), apiServerTimeout: 5 * time.Second}
+
+			resp, err := s.IsHealthy(context.Background(), &HealthRequest{NodeName: nodeName, BootTimeUnixNano: tc.bootTime})
+			if err != nil {
+				t.Fatalf("IsHealthy returned error: %v", err)
+			}
+			if got := api.HealthCheckResponseCode(resp.Status); got != tc.want {
+				t.Errorf("IsHealthy with boot time %d: got %v, want %v", tc.bootTime, got, tc.want)
+			}
+		})
+	}
+}

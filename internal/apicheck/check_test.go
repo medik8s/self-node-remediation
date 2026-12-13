@@ -48,7 +48,8 @@ var _ = Describe("ApiConnectivityCheck", func() {
 		}
 
 		apiCheck = &ApiConnectivityCheck{
-			config: config,
+			config:    config,
+			getUptime: func() (time.Duration, error) { return time.Hour, nil },
 		}
 	})
 
@@ -124,6 +125,44 @@ var _ = Describe("ApiConnectivityCheck", func() {
 		})
 
 	})
+
+	Describe("getHealthStatusFromPeer", func() {
+		It("sends the peer a boot time derived from the uptime sampled during the request", func() {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			Expect(err).ToNot(HaveOccurred())
+			DeferCleanup(func() { _ = listener.Close() })
+
+			caPem, certPem, keyPem, err := certificates.CreateCerts()
+			Expect(err).NotTo(HaveOccurred())
+			config.CertReader = &certificates.MemoryCertStorage{CaPem: caPem, CertPem: certPem, KeyPem: keyPem}
+			config.PeerHealthPort = listener.Addr().(*net.TCPAddr).Port
+			config.PeerDialTimeout = 5 * time.Second
+			apiCheck.getUptime = func() (time.Duration, error) { return 7 * time.Second, nil }
+
+			serverCreds, err := certificates.GetServerCredentialsFromCerts(config.CertReader)
+			Expect(err).NotTo(HaveOccurred())
+			peer := &recordingPeer{requests: make(chan *peerhealth.HealthRequest, 1)}
+			server := grpc.NewServer(grpc.Creds(serverCreds))
+			peerhealth.RegisterPeerHealthServer(server, peer)
+			DeferCleanup(server.Stop)
+			go func() {
+				defer GinkgoRecover()
+				Expect(server.Serve(listener)).To(Succeed())
+			}()
+
+			results := make(chan peerResponse, 1)
+			before := time.Now()
+			apiCheck.getHealthStatusFromPeer(corev1.PodIP{IP: "127.0.0.1"}, results)
+			after := time.Now()
+
+			var req *peerhealth.HealthRequest
+			Eventually(peer.requests).Should(Receive(&req))
+			// the boot time is the sample time minus the 7s uptime; the sample lies between before and after
+			Expect(req.GetBootTimeUnixNano()).To(BeNumerically(">=", before.Add(-7*time.Second).UnixNano()))
+			Expect(req.GetBootTimeUnixNano()).To(BeNumerically("<=", after.Add(-7*time.Second).UnixNano()))
+		})
+	})
+
 })
 
 // fakePeers is a PeersProvider with a static peer list and static failure domains
@@ -447,4 +486,15 @@ type healthyPeerServer struct {
 
 func (*healthyPeerServer) IsHealthy(context.Context, *peerhealth.HealthRequest) (*peerhealth.HealthResponse, error) {
 	return &peerhealth.HealthResponse{Status: int32(selfNodeRemediation.Healthy)}, nil
+}
+
+// recordingPeer records the HealthRequest it receives and answers healthy
+type recordingPeer struct {
+	peerhealth.UnimplementedPeerHealthServer
+	requests chan *peerhealth.HealthRequest
+}
+
+func (p *recordingPeer) IsHealthy(_ context.Context, req *peerhealth.HealthRequest) (*peerhealth.HealthResponse, error) {
+	p.requests <- req
+	return &peerhealth.HealthResponse{}, nil
 }

@@ -10,6 +10,8 @@ service PeerHealth {
 message HealthRequest {
   string nodeName = 1;
   string machineName = 2;
+  // Host boot time derived from uptime, in Unix nanoseconds. Zero means unknown.
+  int64 bootTimeUnixNano = 3;
 }
 
 message HealthResponse {

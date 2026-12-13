@@ -116,20 +116,39 @@ func (s *Server) IsHealthy(ctx context.Context, request *HealthRequest) (*Health
 		return toResponse(selfNodeRemediationApis.ApiError)
 	}
 
-	// return healthy only if no snr matches that node
+	// a SNR whose creation predates the peer's current boot was already fenced by that boot, so it is ignored.
+	// Any other matching SNR, including one without boot time evidence, means unhealthy.
+	// A node is only healthy if no SNR matches that node anymore.
+	now := time.Now()
 	for i := range snrs.Items {
 		snrMatches, _, err := controller.IsSNRMatching(ctx, s.c, &snrs.Items[i], nodeName, request.GetMachineName(), s.log)
 		if err != nil {
 			s.log.Error(err, "failed to check if SNR matches node")
 			continue
 		}
-		if snrMatches {
-			s.log.Info("found matching SNR, node is unhealthy", "node", nodeName, "machine", request.MachineName)
-			return toResponse(selfNodeRemediationApis.Unhealthy)
+		if !snrMatches {
+			continue
 		}
+		if predatesBoot(&snrs.Items[i], request.GetBootTimeUnixNano(), now) {
+			s.log.Info("found matching SNR created before the node's current boot, ignoring it", "node", nodeName, "machine", request.MachineName, "snr", snrs.Items[i].Name)
+			continue
+		}
+		s.log.Info("found matching SNR, node is unhealthy", "node", nodeName, "machine", request.MachineName)
+		return toResponse(selfNodeRemediationApis.Unhealthy)
 	}
 	s.log.Info("no matching SNR found, node is considered healthy", "node", nodeName, "machine", request.MachineName)
 	return toResponse(selfNodeRemediationApis.Healthy)
+}
+
+// predatesBoot returns true when the boot time proves that the node booted after the SNR was created:
+// the boot time is known, not in the future, and later than the whole second the SNR creation timestamp
+// is rounded down to.
+func predatesBoot(snr *v1alpha1.SelfNodeRemediation, bootTimeUnixNano int64, now time.Time) bool {
+	if bootTimeUnixNano <= 0 {
+		return false
+	}
+	bootTime := time.Unix(0, bootTimeUnixNano)
+	return !bootTime.After(now) && bootTime.After(snr.CreationTimestamp.Add(time.Second))
 }
 
 // listWithTimeoutHandling wraps a reader list method with additional context timeout handling.
