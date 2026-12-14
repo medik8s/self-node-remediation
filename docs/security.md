@@ -43,19 +43,38 @@ deployment namespace**. This mirrors the rule `SelfNodeRemediationConfig` alread
 (`internal/webhook/v1alpha1/selfnoderemediationconfig_webhook.go` `validateSingleton`,
 lines 322–332).
 
-This is safe for every supported workflow because the only in-family creator of
-`SelfNodeRemediation` CRs — **Node Healthcheck Operator (NHC)** — always creates them in the
-**template's namespace**
+This covers the documented, sample-driven setup: **Node Healthcheck Operator (NHC)** creates
+`SelfNodeRemediation` CRs in the **template's namespace**
 (`node-healthcheck-operator/internal/controller/resources/manager.go`:
 `remediationCR.SetNamespace(template.GetNamespace())`, including for Machine-owned CRs), and
-SNR's own default templates are created in the operator's deployment namespace
-(`internal/template/creator.go`). No legitimate `SelfNodeRemediation` CR is ever created
-outside that namespace.
+SNR's shipped default template, and every sample manifest
+(`config/samples/self-node-remediation_v1alpha1_selfnoderemediationtemplate.yaml`,
+`node-healthcheck-operator/config/samples/remediation_v1alpha1_nodehealthcheck.yaml`), place
+that template — and so the generated CR — in the operator's own namespace.
+
+**It is not true for every theoretically possible configuration.** NHC's
+`NodeHealthCheck.spec.remediationTemplate` is a plain `corev1.ObjectReference`
+(`node-healthcheck-operator/api/*/nodehealthcheck_types.go`), and `SelfNodeRemediationTemplate`
+itself carries no namespace restriction. Nothing prevents a cluster admin from creating a
+custom `SelfNodeRemediationTemplate` in a namespace other than the SNR operator's and pointing
+a `NodeHealthCheck` CR at it there — before this fix, that configuration worked exactly like
+the documented one. **After upgrading to this fix, any such out-of-namespace template stops
+being honored**: NHC's attempts to create the remediation CR there are now rejected by the
+webhook (or, if the CR is pre-existing from before the upgrade, silently ignored by the
+controller — see §4), so remediation for nodes covered by that `NodeHealthCheck` silently
+stops working. See §6.1 for the required migration step.
 
 The operator's deployment namespace is read from the `DEPLOYMENT_NAMESPACE` environment
 variable (`internal/utils/namespaces.go`), which the manager and agent pods receive via
 `fieldRef: metadata.namespace` (`config/manager/manager.yaml`) — i.e. wherever the operator
-itself is installed.
+itself is installed. `GetDeploymentNamespace` rejects both an **unset** and an **empty**
+value with an error, and every call site treats that error as fatal at startup (or as a
+denial, for the webhook). An empty value must not be tolerated: it is not "no restriction" —
+it would silently disable the boundary instead, since `client.InNamespace("")` lists across
+**all** namespaces rather than none, and the controller/webhook/cache checks that key off
+this value are written to skip enforcement when it is empty. Treating empty the same as
+unset keeps "fail closed" the only possible outcome of a misconfigured deployment namespace,
+rather than "fail open" into the pre-fix cluster-wide behavior.
 
 ### 2.1 Design principle: controller is authoritative, webhook is fast-fail
 
@@ -124,20 +143,59 @@ remediated regardless, so this exemption introduces no new exposure.
   operator namespace"` with the CR namespace and operator namespace fields.
 
 See `docs/failure_modes.md` §2.0 for the operator-facing runbook entry (detection, behavior,
-and the manual cleanup step needed for a leftover out-of-service taint if the CR was
-remediated by a pre-fix SNR version).
+and the manual cleanup step needed for any leftover node taint if the CR was remediated by a
+pre-fix SNR version — the controller never mutates a node for a foreign-namespace CR, not
+even during this cleanup, so such taints are not removed automatically).
 
 ## 6. Scope and residual considerations
 
 - **`SelfNodeRemediationConfig`** already enforced the equivalent namespace + singleton-name
   rule before this change (`selfnoderemediationconfig_webhook.go`); no changes were needed
   there beyond scoping its own CR listing (§3, config controller row).
-- **`SelfNodeRemediationTemplate`** is *not* namespace-restricted by this fix. A template
-  created outside the operator namespace is inert from a security standpoint: NHC only
-  creates `SelfNodeRemediation` CRs for a template that an `NodeHealthCheck` CR explicitly
-  references, and any CR NHC creates from such a template inherits the template's namespace
-  — so it would simply be ignored by the same boundary described above (§3, controller guard
-  row). No privileged action can result from a foreign-namespace template alone.
+- **`SelfNodeRemediationTemplate`** is *not* namespace-restricted by this fix, and a template
+  outside the operator namespace is not exploitable on its own: NHC only creates
+  `SelfNodeRemediation` CRs for a template that a `NodeHealthCheck` CR explicitly references
+  (via `spec.remediationTemplate`, a `corev1.ObjectReference` the cluster admin controls), and
+  the generated CR inherits the template's namespace — so it is now ignored by the same
+  boundary described above (§3, controller guard row) rather than being usable as an
+  escalation path. However, this **is a backward-compatibility break for any pre-existing
+  `NodeHealthCheck` → `SelfNodeRemediationTemplate` pairing where the template lives outside
+  the SNR operator's namespace** — see §6.1 for the required migration.
+
+### 6.1 Migration: templates outside the operator namespace
+
+If any `NodeHealthCheck.spec.remediationTemplate` (or `escalatingRemediations[].remediationTemplate`)
+references a `SelfNodeRemediationTemplate` **outside** the SNR operator's namespace, remediation
+for the nodes covered by that `NodeHealthCheck` **stops working** once this fix is deployed.
+Before upgrading, find and migrate every such pairing:
+
+```bash
+# 1. Find NodeHealthCheck CRs whose remediation template namespace differs from
+#    where SNR is installed (replace <operator-ns> with SNR's deployment namespace)
+kubectl get nodehealthcheck -o json | \
+  jq -r --arg ns "<operator-ns>" \
+  '.items[] | select(.spec.remediationTemplate.kind == "SelfNodeRemediationTemplate"
+    and .spec.remediationTemplate.namespace != $ns)
+    | "\(.metadata.name): template \(.spec.remediationTemplate.name) in namespace \(.spec.remediationTemplate.namespace)"'
+
+# 2. For each match, recreate the SelfNodeRemediationTemplate (same spec.template.spec)
+#    in the operator's namespace, e.g.:
+kubectl get selfnoderemediationtemplate <name> -n <old-namespace> -o yaml | \
+  yq '.metadata.namespace = "<operator-ns>" | del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp)' | \
+  kubectl apply -f -
+
+# 3. Update the NodeHealthCheck CR's remediationTemplate.namespace (and any
+#    escalatingRemediations[].remediationTemplate.namespace) to <operator-ns>
+kubectl patch nodehealthcheck <name> --type=merge \
+  -p '{"spec":{"remediationTemplate":{"namespace":"<operator-ns>"}}}'
+
+# 4. Delete the old out-of-namespace template once no NodeHealthCheck references it
+kubectl delete selfnoderemediationtemplate <name> -n <old-namespace>
+```
+
+There is no automatic migration for this case — the operator cannot know which
+out-of-namespace template a `NodeHealthCheck` intends to keep using, so this must be done
+deliberately by a cluster admin before or during the upgrade that introduces this fix.
 - **`SelfNodeRemediation` is still a namespace-scoped CRD** — this fix does not change its
   CRD scope or RBAC verbs (`config/rbac/role.yaml`,
   `config/rbac/external_remediation_clusterrole.yaml`); it adds an authorization check in the
@@ -153,16 +211,61 @@ cat <<EOF | kubectl apply -f -
 apiVersion: self-node-remediation.medik8s.io/v1alpha1
 kind: SelfNodeRemediation
 metadata:
-  name: some-worker-node
+  name: <existing-node-name>  # must match a real, healthy node — do not use one you need
   namespace: snr-boundary-check
 spec:
   remediationStrategy: ResourceDeletion
 EOF
 # expect: admission webhook denial mentioning the operator namespace
+```
 
-# 2. Even if created (e.g. webhook disabled for the test), the node is not touched
-#    and a RemediationIgnoredWrongNamespace event appears on the CR.
+To exercise the **controller-side** guard directly (§3, controller guard row), the CR has to
+reach etcd without going through the webhook first. Do this with an approved, surgical,
+reversible bypass — exclude only the test namespace from the `vselfnoderemediation.kb.io`
+webhook rule via `namespaceSelector`, the same mechanism admission controllers use to skip
+`kube-system`/`kube-public`. This does not touch the manager pod, the other two SNR webhooks,
+or any other namespace.
+
+```bash
+# 2. Label the test namespace so it can be selectively excluded from the webhook
+kubectl label namespace snr-boundary-check snr-webhook-bypass-test=true
+
+# 3. Exclude that namespace from the SelfNodeRemediation validating webhook only
+#    (strategic merge keys the patch to the "vselfnoderemediation.kb.io" entry by name,
+#    leaving the config/template webhook entries and all other namespaces untouched)
+kubectl patch validatingwebhookconfigurations validating-webhook-configuration --type=strategic -p '
+webhooks:
+- name: vselfnoderemediation.kb.io
+  namespaceSelector:
+    matchExpressions:
+    - key: snr-webhook-bypass-test
+      operator: DoesNotExist
+'
+
+# 4. Now the create reaches the controller unvalidated
+cat <<EOF | kubectl apply -f -
+apiVersion: self-node-remediation.medik8s.io/v1alpha1
+kind: SelfNodeRemediation
+metadata:
+  name: <existing-node-name>  # must match a real, healthy node — do not use one you need
+  namespace: snr-boundary-check
+spec:
+  remediationStrategy: ResourceDeletion
+EOF
+
+# 5. Verify: a RemediationIgnoredWrongNamespace event appears, and the node is untouched
+#    (no remediation.medik8s.io/self-node-remediation taint, no SNR finalizer on the CR)
 kubectl get events -n snr-boundary-check --field-selector reason=RemediationIgnoredWrongNamespace
+kubectl describe node <existing-node-name> | grep -A2 Taints
+
+# 6. Revert the webhook bypass and clean up
+#    (strategic merge again keys by name, so this is safe regardless of array order)
+kubectl patch validatingwebhookconfigurations validating-webhook-configuration --type=strategic -p '
+webhooks:
+- name: vselfnoderemediation.kb.io
+  namespaceSelector: null
+'
+kubectl delete namespace snr-boundary-check
 ```
 
 Automated coverage for every row of §3 lives in:
