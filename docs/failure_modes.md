@@ -30,6 +30,13 @@ Config defaults (override via **`SelfNodeRemediationConfig`**): **`apiCheckInter
 
 ## 2. Target node resolution
 
+### 2.0 CR created outside the operator namespace
+
+- **Detection:** CR `.metadata.namespace` differs from the operator's deployment namespace (**`DEPLOYMENT_NAMESPACE`**).
+- **Behaviour:** create/update is rejected by the validating webhook; if the CR exists anyway (webhook unavailable at creation time, or created before this restriction existed), the controller ignores it and emits warning event **`RemediationIgnoredWrongNamespace`** — no finalizer, no taints, no reboot. A terminating leftover CR has its SNR finalizer removed so deletion is not blocked.
+- **Ops:** delete the CR and recreate it in the operator's namespace. A leftover out-of-service taint on the target node (possible only for CRs remediated by an older SNR version) must be removed manually.
+- **Background:** this is a deliberate authorization boundary, not a bug — see **`docs/security.md`** for the full rationale, enforcement-layer breakdown, and verification steps.
+
 ### 2.1 Node not found
 
 - **Detection:** **`getNodeFromSnr`** returns **NotFound**.

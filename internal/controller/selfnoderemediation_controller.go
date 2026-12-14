@@ -48,7 +48,8 @@ const (
 	nhcTimeOutAnnotation    = "remediation.medik8s.io/nhc-timed-out"
 	excludeRemediationLabel = "remediation.medik8s.io/exclude-from-remediation"
 
-	eventReasonRemediationSkipped = "RemediationSkipped"
+	eventReasonRemediationSkipped    = "RemediationSkipped"
+	eventReasonIgnoredWrongNamespace = "RemediationIgnoredWrongNamespace"
 
 	// remediation
 	eventReasonAddFinalizer                 = "AddFinalizer"
@@ -145,10 +146,49 @@ func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error
 //+kubebuilder:rbac:groups="",resources=namespaces,verbs=list;get;watch
 
 func (r *SelfNodeRemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {
+	// SelfNodeRemediation CRs are only honored in the operator's own namespace: remediating a
+	// node (reboot, out-of-service taint, resource deletion) is a cluster-wide privileged
+	// action performed with the operator's identity, so a CR must not be actionable by
+	// namespace-scoped users elsewhere. This is the authoritative enforcement of the
+	// boundary; the validating webhook rejects out-of-namespace creates early, while this
+	// guard also covers objects that existed before the restriction or that were created
+	// while the webhook was unavailable.
+	if r.MyNamespace != "" && req.Namespace != r.MyNamespace {
+		return r.ignoreForeignNamespaceSNR(ctx, req)
+	}
 	if r.IsAgent {
 		return r.ReconcileAgent(ctx, req)
 	}
 	return r.ReconcileManager(ctx, req)
+}
+
+// ignoreForeignNamespaceSNR handles SelfNodeRemediation CRs created outside the operator's
+// namespace: they are never remediated, and a warning event is emitted to make the
+// misplacement discoverable. A CR that is already terminating and still carries the SNR
+// finalizer (only possible for leftovers from before this restriction existed) has its
+// finalizer removed so that deletion is not blocked forever.
+func (r *SelfNodeRemediationReconciler) ignoreForeignNamespaceSNR(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	r.logger = r.Log.WithValues("selfnoderemediation", req.NamespacedName)
+	r.logger.Info("ignoring SelfNodeRemediation CR created outside the operator namespace",
+		"CR namespace", req.Namespace, "operator namespace", r.MyNamespace)
+
+	snr := &v1alpha1.SelfNodeRemediation{}
+	if err := r.Get(ctx, req.NamespacedName, snr); err != nil {
+		if apiErrors.IsNotFound(err) {
+			// already gone, or not served by this (possibly namespace-scoped) cache
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	events.WarningEventf(r.Recorder, snr, eventReasonIgnoredWrongNamespace,
+		"Remediation is ignored because the CR was created outside the operator namespace %s", r.MyNamespace)
+
+	if snr.GetDeletionTimestamp() != nil && !r.IsAgent && controllerutil.ContainsFinalizer(snr, SNRFinalizer) {
+		// don't leave a stale CR stuck in Terminating forever
+		return ctrl.Result{}, r.removeFinalizer(snr)
+	}
+	return ctrl.Result{}, nil
 }
 
 func (r *SelfNodeRemediationReconciler) ReconcileAgent(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {

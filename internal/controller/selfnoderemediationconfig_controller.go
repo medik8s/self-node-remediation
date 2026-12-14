@@ -479,7 +479,9 @@ func (r *SelfNodeRemediationConfigReconciler) removeOldDsOnOperatorUpdate(ctx co
 
 func (r *SelfNodeRemediationConfigReconciler) setCRsEnabledStatus(ctx context.Context) error {
 	crs := selfnoderemediationv1alpha1.SelfNodeRemediationList{}
-	if err := r.List(ctx, &crs); err != nil {
+	// only CRs in the operator's namespace are honored (authorization boundary), so the
+	// disabled-status cleanup only needs to consider that namespace
+	if err := r.List(ctx, &crs, client.InNamespace(r.Namespace)); err != nil {
 		r.Log.Error(err, "Failed to list self node remediation CRs")
 		return err
 	}

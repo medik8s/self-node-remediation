@@ -48,7 +48,7 @@ self-node-remediation/
 
 | Concern | Description |
 |---------|-------------|
-| **`Reconcile` / `ReconcileManager` / `ReconcileAgent`** | Manager orchestrates phases + taints + strategies; agent handles **reboot** only in **Pre-Reboot-Completed**. |
+| **`Reconcile` / `ReconcileManager` / `ReconcileAgent`** | Manager orchestrates phases + taints + strategies; agent handles **reboot** only in **Pre-Reboot-Completed**. **`Reconcile`** first checks the CR's namespace against **`r.MyNamespace`** and delegates to **`ignoreForeignNamespaceSNR`** for anything outside it — see **`docs/security.md`**. |
 | **Phases** | **`fencingStartedPhase`**, **`preRebootCompletedPhase`**, **`rebootCompletedPhase`**, **`fencingCompletedPhase`**. |
 | **Taints** | **`NodeNoScheduleTaint`** (`remediation.medik8s.io/...`); **`OutOfServiceTaint`** (`node.kubernetes.io/out-of-service`). |
 | **`getRuntimeStrategy`** | **`Automatic`** → **`OutOfServiceTaint`** if **`IsOutOfServiceTaintGA`**, else **`ResourceDeletion`**. |
@@ -75,6 +75,9 @@ Installs/updates **DaemonSet** and related install artifacts from **`./install`*
 ### `internal/webhook/v1alpha1/`
 
 Admission defaults/validation for CRDs (e.g. `*_webhook.go` files — layout may vary by branch).
+**`selfnoderemediation_webhook.go`**'s **`validateNamespace`** rejects **`SelfNodeRemediation`**
+creates/updates outside the operator namespace (terminating CRs exempt) — see
+**`docs/security.md`**.
 
 ### `internal/apicheck/check.go`
 
@@ -82,7 +85,7 @@ Admission defaults/validation for CRDs (e.g. `*_webhook.go` files — layout may
 
 ### `internal/peerhealth/server.go` / `client.go`
 
-gRPC **PeerHealth** service: answers whether requesting node should be considered unhealthy based on **`SelfNodeRemediation`** existence (uses **`internal/controller`** matching helpers such as **`IsSNRMatching`**).
+gRPC **PeerHealth** service: answers whether requesting node should be considered unhealthy based on **`SelfNodeRemediation`** existence (uses **`internal/controller`** matching helpers such as **`IsSNRMatching`**). The CR list is scoped to the operator namespace (**`Server.namespace`**) — see **`docs/security.md`**.
 
 ### `internal/reboot/`
 

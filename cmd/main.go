@@ -215,6 +215,14 @@ func main() {
 						ns: {},
 					},
 				},
+				// Scope SelfNodeRemediation CRs to the operator namespace only
+				// CRs are only honored there (authorization boundary), so agents never
+				// need to watch or cache CRs from other namespaces
+				&selfnoderemediationv1alpha1.SelfNodeRemediation{}: {
+					Namespaces: map[string]runtimecache.Config{
+						ns: {},
+					},
+				},
 				// VolumeAttachment: No cache scoping available
 				// - API server doesn't support spec.nodeName field selector (only metadata.name/namespace)
 			},
@@ -517,7 +525,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 
 	setupLog.Info("init grpc server")
 	// TODO make port configurable?
-	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout)
+	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout, ns)
 	if err != nil {
 		setupLog.Error(err, "failed to init grpc server")
 		os.Exit(1)

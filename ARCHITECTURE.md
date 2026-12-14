@@ -24,6 +24,7 @@ SNR ships as **one Go module** with **two runtime modes**:
 
 ### Manager (`ReconcileManager`)
 
+- **Namespace boundary:** only **`SelfNodeRemediation`** CRs created in the operator's namespace are reconciled — CRs in any other namespace are ignored (a warning event **`RemediationIgnoredWrongNamespace`** is emitted); the validating webhook rejects out-of-namespace creates early. See **Security** in **`AGENTS.md`** and **`docs/security.md`** for the full design.
 - Loads **`SelfNodeRemediation`** CR; if **`SelfNodeRemediationConfig`** is missing → sets **`Disabled`** condition and stops.
 - Respects **NHC timeout** annotation **`remediation.medik8s.io/nhc-timed-out`**: stops remediation and updates conditions / cleanup.
 - Resolves **target node** via **`internal/controller/owner_and_name.go`**:
