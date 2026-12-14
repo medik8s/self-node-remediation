@@ -75,12 +75,13 @@ Verify **`kubectl version`** / **`Server Version`** vs operator expectations if 
 2. **Target identity** — **`kubectl get snr -n <ns> <name> -o yaml`**: align **`metadata.name`**, annotation **`remediation.medik8s.io/node-name`**, and (if **Machine**-owned) **`Machine.status.nodeRef`** (`kubectl get machine`).
 3. **Agent on node** — SNR agent **pod** scheduled? Annotation **`is-reboot-capable.self-node-remediation.medik8s.io=true`**?
 4. **Exclude label** — Node has **`remediation.medik8s.io/exclude-from-remediation=true`**? Remediation is skipped; look for **`RemediationSkipped`** on the SNR.
-5. **Node taints / finalizer** — **`kubectl describe node <node>`**: **`remediation.medik8s.io/self-node-remediation`** (NoSchedule), **`node.kubernetes.io/out-of-service`** when using OOS strategy; SNR **`self-node-remediation.medik8s.io/snr-finalizer`** until cleanup completes.
-6. **Peers** — enough nodes? **`minPeersForRemediation`**? Network **TCP** to peer IPs on **`hostPort`**? With **`peerTopologyKey`**, the agent logs whether failure domain awareness is active, and why not.
-7. **API check** — agent logs for **`/readyz`** failures; transient vs sustained outage.
-8. **Watchdog** — logs for **Malfunction** / **software reboot** path; **`IS_SOFTWARE_REBOOT_ENABLED`** / config **`isSoftwareRebootEnabled`**.
-9. **NHC** — timeout annotation **`remediation.medik8s.io/nhc-timed-out`** ends remediation early.
-10. **Duplicate reboot skip** — If behaviour looks wrong after a recent reboot, compare **node uptime** to SNR **`metadata.creationTimestamp`** (code avoids a **second** reboot in the same lifecycle via **`didIRebootMyself`**).
+5. **Wrong namespace** — Is the SNR CR in the **operator's own namespace**? A CR elsewhere is rejected on create/update, or silently ignored if it already exists (event **`RemediationIgnoredWrongNamespace`**) — see **`docs/security.md`**.
+6. **Node taints / finalizer** — **`kubectl describe node <node>`**: **`remediation.medik8s.io/self-node-remediation`** (NoSchedule), **`node.kubernetes.io/out-of-service`** when using OOS strategy; SNR **`self-node-remediation.medik8s.io/snr-finalizer`** until cleanup completes.
+7. **Peers** — enough nodes? **`minPeersForRemediation`**? Network **TCP** to peer IPs on **`hostPort`**? With **`peerTopologyKey`**, the agent logs whether failure domain awareness is active, and why not.
+8. **API check** — agent logs for **`/readyz`** failures; transient vs sustained outage.
+9. **Watchdog** — logs for **Malfunction** / **software reboot** path; **`IS_SOFTWARE_REBOOT_ENABLED`** / config **`isSoftwareRebootEnabled`**.
+10. **NHC** — timeout annotation **`remediation.medik8s.io/nhc-timed-out`** ends remediation early.
+11. **Duplicate reboot skip** — If behaviour looks wrong after a recent reboot, compare **node uptime** to SNR **`metadata.creationTimestamp`** (code avoids a **second** reboot in the same lifecycle via **`didIRebootMyself`**).
 
 ---
 

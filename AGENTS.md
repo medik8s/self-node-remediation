@@ -89,3 +89,14 @@ always deploy via `make dev-deploy` / `make dev-redeploy` rather than applying
 
 - Agent DaemonSet runs privileged (needs `/dev/watchdog*` access and ability to trigger reboot).
 - Peer gRPC is mTLS-authenticated — SNR manages its own CA and leaf certs.
+- **SelfNodeRemediation CRs are only honored in the operator's namespace.** Remediating a
+  node (reboot, out-of-service taint, resource deletion) is a cluster-wide privileged action
+  performed with the operator's identity, so CRs created in any other namespace are rejected
+  by the validating webhook and ignored by the controller (which also covers objects created
+  while the webhook was unavailable, and pre-existing objects after an upgrade). The peer
+  health gRPC answers are based on the operator namespace alone. The webhook intentionally
+  keeps `failurePolicy=ignore` so a webhook outage can never block remediation; the
+  controller-side guard in `SelfNodeRemediationReconciler.Reconcile` is the authoritative
+  enforcement. `SelfNodeRemediationConfig` already enforced the same namespace rule.
+  See `docs/security.md` for the full threat model, enforcement-layer breakdown, and
+  verification steps.

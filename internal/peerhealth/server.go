@@ -44,10 +44,14 @@ type Server struct {
 	certReader       certificates.CertStorageReader
 	port             int
 	apiServerTimeout time.Duration
+	// namespace is the operator's namespace: only SelfNodeRemediation CRs created there are
+	// honored, so peer answers must be based on that namespace alone (the same boundary the
+	// controller enforces)
+	namespace string
 }
 
 // NewServer returns a new Server
-func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration) (*Server, error) {
+func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration, namespace string) (*Server, error) {
 	return &Server{
 		c:                c,
 		reader:           reader,
@@ -55,6 +59,7 @@ func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int,
 		certReader:       certReader,
 		port:             port,
 		apiServerTimeout: apiServerTimeout,
+		namespace:        namespace,
 	}, nil
 }
 
@@ -141,7 +146,7 @@ func (s *Server) listWithTimeoutHandling(apiCtx context.Context, snrs *v1alpha1.
 	listDone := make(chan struct{})
 	go func() {
 		// don't use cached client but the reader, because this also tests API server connectivity!
-		listErr = s.reader.List(apiCtx, snrs)
+		listErr = s.reader.List(apiCtx, snrs, client.InNamespace(s.namespace))
 		close(listDone)
 	}()
 

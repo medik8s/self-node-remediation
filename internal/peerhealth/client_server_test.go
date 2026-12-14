@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/medik8s/self-node-remediation/v5/api"
 	"github.com/medik8s/self-node-remediation/v5/api/v1alpha1"
@@ -24,6 +25,9 @@ var _ = Describe("Checking health using grpc client and server", func() {
 	var cancel context.CancelFunc
 	var phClient *Client
 	var apiServerTimeout = 5 * time.Second
+	// only SNR CRs in the operator's namespace are honored; the test server uses the same
+	// namespace as the test CRs below
+	var serverNamespace = "default"
 
 	JustBeforeEach(func() {
 
@@ -50,7 +54,7 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		}
 
 		By("Creating server")
-		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout)
+		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout, serverNamespace)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Starting server")
@@ -122,6 +126,64 @@ var _ = Describe("Checking health using grpc client and server", func() {
 
 		})
 
+	})
+
+	Describe("for a node with an SNR CR outside the operator namespace", func() {
+		// only SNR CRs in the operator's namespace are honored; a CR elsewhere must be
+		// ignored when answering peer health requests
+
+		BeforeEach(func() {
+			By("removing leftover SNR CRs in the operator namespace")
+			Eventually(func() int {
+				snrs := &v1alpha1.SelfNodeRemediationList{}
+				err := k8sClient.List(context.Background(), snrs, client.InNamespace(serverNamespace))
+				if err != nil {
+					return -1
+				}
+				for i := range snrs.Items {
+					_ = k8sClient.Delete(context.Background(), &snrs.Items[i])
+				}
+				return len(snrs.Items)
+			}, 5*time.Second, 250*time.Millisecond).Should(BeZero())
+
+			By("creating a foreign namespace")
+			foreignNs := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "foreign-namespace"}}
+			err := k8sClient.Create(context.Background(), foreignNs)
+			if !errors.IsAlreadyExists(err) {
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			By("creating a SNR CR outside the operator namespace")
+			snr := &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nodeName,
+					Namespace: "foreign-namespace",
+					OwnerReferences: []metav1.OwnerReference{
+						{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+					},
+				},
+			}
+			err = k8sClient.Create(context.Background(), snr)
+			Expect(err).ToNot(HaveOccurred())
+
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(context.Background(), snr)).To(Succeed())
+				Expect(k8sClient.Delete(context.Background(), foreignNs)).To(Succeed())
+			})
+		})
+
+		It("should return healthy", func() {
+
+			By("calling isHealthy")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			resp, err := phClient.IsHealthy(ctx, &HealthRequest{
+				NodeName: nodeName,
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(api.HealthCheckResponseCode(resp.Status)).To(Equal(api.Healthy))
+
+		})
 	})
 
 	Describe("with a peer running into API timeout", func() {

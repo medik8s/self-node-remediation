@@ -30,6 +30,13 @@ Config defaults (override via **`SelfNodeRemediationConfig`**): **`apiCheckInter
 
 ## 2. Target node resolution
 
+### 2.0 CR created outside the operator namespace
+
+- **Detection:** CR `.metadata.namespace` differs from the operator's deployment namespace (**`DEPLOYMENT_NAMESPACE`**).
+- **Behaviour:** create/update is rejected by the validating webhook; if the CR exists anyway (webhook unavailable at creation time, or created before this restriction existed), the controller ignores it and emits warning event **`RemediationIgnoredWrongNamespace`** — no finalizer, no taints, no reboot. A terminating leftover CR has its SNR finalizer removed so deletion is not blocked.
+- **Ops:** delete the CR and recreate it in the operator's namespace. The controller never mutates a node for a foreign-namespace CR (not even during this cleanup — see `docs/security.md` §3), so if the CR had already progressed through remediation under an older SNR version before upgrading to this restriction, any taints it applied are left on the node and must be removed manually: the **NoSchedule** taint `remediation.medik8s.io/self-node-remediation` (applied early, for any remediation strategy) and, for the `OutOfServiceTaint` strategy, the **out-of-service** taint `node.kubernetes.io/out-of-service`.
+- **Background:** this is a deliberate authorization boundary, not a bug — see **`docs/security.md`** for the full rationale, enforcement-layer breakdown, and verification steps.
+
 ### 2.1 Node not found
 
 - **Detection:** **`getNodeFromSnr`** returns **NotFound**.

@@ -387,7 +387,53 @@ var _ = Describe("Self Node Remediation E2E", func() {
 
 			})
 		})
+	})
 
+	Describe("Authorization boundary", func() {
+		// SelfNodeRemediation CRs are only honored in the operator's namespace: remediating a
+		// node is a cluster-wide privileged action, so a CR created anywhere else must be
+		// rejected by the validating webhook (and ignored by the controller even if the
+		// webhook is unavailable)
+
+		BeforeEach(func() {
+			nodeUnderTest = &workerNodes.Items[0]
+		})
+
+		Context("creating a SNR CR outside the operator namespace", func() {
+			It("should be rejected by the validating webhook and not remediate the node", func() {
+				By("creating a namespace the operator is not installed in")
+				foreignNs := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "snr-e2e-foreign-ns"}}
+				err := k8sClient.Create(context.Background(), foreignNs)
+				if !errors.IsAlreadyExists(err) {
+					Expect(err).ToNot(HaveOccurred())
+				}
+				DeferCleanup(func() {
+					_ = k8sClient.Delete(context.Background(), foreignNs)
+				})
+
+				By("attempting to create a SNR CR in the foreign namespace")
+				snr := &v1alpha1.SelfNodeRemediation{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      nodeUnderTest.GetName(),
+						Namespace: foreignNs.Name,
+					},
+					Spec: v1alpha1.SelfNodeRemediationSpec{
+						RemediationStrategy: v1alpha1.ResourceDeletionRemediationStrategy,
+					},
+				}
+				err = k8sClient.Create(context.Background(), snr)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("SelfNodeRemediation is only allowed to be created in the namespace"))
+
+				By("verifying the CR was not created")
+				Consistently(func() bool {
+					return errors.IsNotFound(k8sClient.Get(context.Background(), client.ObjectKeyFromObject(snr), snr))
+				}, 30*time.Second, 5*time.Second).Should(BeTrue())
+
+				By("verifying the node was not remediated")
+				Expect(utils.GetRebootMarker(context.Background(), k8sClientSet, nodeUnderTest)).To(Equal(oldRebootMarker))
+			})
+		})
 	})
 
 })

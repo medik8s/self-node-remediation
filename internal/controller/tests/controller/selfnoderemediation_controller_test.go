@@ -43,7 +43,10 @@ import (
 )
 
 const (
-	snrNamespace = "default"
+	// SNR CRs are only honored in the operator's namespace, so the test CRs live there too
+	snrNamespace = shared.Namespace
+	// a namespace the operator does NOT run in, used to verify CRs created there are ignored
+	foreignNamespace = "default"
 )
 
 var _ = Describe("SNR Controller", func() {
@@ -111,6 +114,60 @@ var _ = Describe("SNR Controller", func() {
 		}, 10*time.Second, 250*time.Millisecond).Should(BeNil())
 		Expect(node.Name).To(Equal(shared.PeerNodeName))
 		Expect(node.CreationTimestamp).ToNot(BeZero())
+	})
+
+	Context("SNR CR created outside the operator namespace", func() {
+		// SelfNodeRemediation CRs are only honored in the operator's namespace;
+		// a CR created anywhere else must never trigger remediation
+
+		BeforeEach(func() {
+			snr.Namespace = foreignNamespace
+		})
+
+		Context("ResourceDeletion strategy", func() {
+
+			BeforeEach(func() {
+				createSNR(snr, v1alpha1.ResourceDeletionRemediationStrategy)
+			})
+
+			It("should not be remediated", func() {
+				By("verifying no finalizer is added (remediation never starts)")
+				testNoFinalizer(snr)
+
+				By("verifying no status conditions are set")
+				Consistently(func() ([]metav1.Condition, error) {
+					tmpSNR := &v1alpha1.SelfNodeRemediation{}
+					err := k8sClient.Client.Get(context.Background(), client.ObjectKeyFromObject(snr), tmpSNR)
+					return tmpSNR.Status.Conditions, err
+				}, 10*time.Second, 250*time.Millisecond).Should(BeEmpty())
+
+				By("verifying no taints are added to the node")
+				verifyNoScheduleTaintRemoved()
+				verifyOutOfServiceTaintRemoved()
+			})
+		})
+
+		Context("OutOfServiceTaint strategy", func() {
+
+			BeforeEach(func() {
+				createSNR(snr, v1alpha1.OutOfServiceTaintRemediationStrategy)
+			})
+
+			It("should not be remediated", func() {
+				By("verifying no finalizer is added (remediation never starts)")
+				testNoFinalizer(snr)
+
+				By("verifying no status conditions are set")
+				Consistently(func() ([]metav1.Condition, error) {
+					tmpSNR := &v1alpha1.SelfNodeRemediation{}
+					err := k8sClient.Client.Get(context.Background(), client.ObjectKeyFromObject(snr), tmpSNR)
+					return tmpSNR.Status.Conditions, err
+				}, 10*time.Second, 250*time.Millisecond).Should(BeEmpty())
+
+				By("verifying no taints are added to the node")
+				verifyOutOfServiceTaintRemoved()
+			})
+		})
 	})
 
 	Context("Unhealthy node without self-node-remediation pod", func() {
@@ -625,6 +682,7 @@ var _ = Describe("SNR Controller", func() {
 					cpPeerHealthPort,
 					certReader,
 					5*time.Second,
+					snrNamespace,
 				)
 				Expect(err).ToNot(HaveOccurred())
 				serverCtx, cancelServer := context.WithCancel(context.Background())
