@@ -31,6 +31,7 @@ RUN go version
 COPY vendor/ vendor/
 COPY version/ version/
 COPY main.go main.go
+COPY boundary_setup.go boundary_setup.go
 COPY hack/ hack/
 COPY api/ api/
 COPY controllers/ controllers/
