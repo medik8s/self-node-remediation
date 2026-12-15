@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -963,3 +965,181 @@ func createConfig() {
 	}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
 }
+
+// isBoundaryEventOccurred matches events emitted by the boundary gate, which
+// (unlike SNR's own events) do not carry the "[remediation]" message prefix.
+func isBoundaryEventOccurred(reason, messageSubstring string) bool {
+	match := false
+	unmatched := make(chan string, len(fakeRecorder.Events))
+	for {
+		select {
+		case event := <-fakeRecorder.Events:
+			if strings.Contains(event, reason) && strings.Contains(event, messageSubstring) {
+				match = true
+			} else {
+				unmatched <- event
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	close(unmatched)
+	for e := range unmatched {
+		fakeRecorder.Events <- e
+	}
+	return match
+}
+
+func verifyBoundaryEvent(reason, messageSubstring string) {
+	EventuallyWithOffset(1, func() bool {
+		return isBoundaryEventOccurred(reason, messageSubstring)
+	}, 5*time.Second, 250*time.Millisecond).Should(BeTrue())
+}
+
+var _ = Describe("SNR trusted-namespace boundary", func() {
+	const foreignNamespace = "snr-boundary-tenant-ns"
+	const trustedPrefixNamespace = "openshift-workload-availability-eu"
+
+	var boundarySNR *v1alpha1.SelfNodeRemediation
+
+	ensureNamespace := func(name string) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := k8sClient.Client.Create(context.Background(), ns); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "failed to create namespace %s: %v", name, err)
+		}
+	}
+
+	cleanupSNR := func() {
+		DeferCleanup(func() {
+			_ = k8sClient.Client.Delete(context.Background(), &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{Name: shared.UnhealthyNodeName, Namespace: boundarySNR.Namespace},
+			})
+			Eventually(func() bool {
+				err := k8sClient.Client.Get(context.Background(), client.ObjectKey{Name: shared.UnhealthyNodeName, Namespace: boundarySNR.Namespace}, &v1alpha1.SelfNodeRemediation{})
+				return apierrors.IsNotFound(err)
+			}, 10*time.Second, 250*time.Millisecond).Should(BeTrue())
+		})
+	}
+
+	setupAgentPodAndConfig := func() {
+		ensureNamespace(shared.Namespace)
+		podKey := client.ObjectKey{Name: "self-node-remediation", Namespace: shared.Namespace}
+		// wait out any in-flight deletion from a previous test
+		Eventually(func() bool {
+			err := k8sClient.Client.Get(context.Background(), podKey, &corev1.Pod{})
+			return apierrors.IsNotFound(err)
+		}, 10*time.Second, 250*time.Millisecond).Should(BeTrue())
+		createSelfNodeRemediationPod()
+		DeferCleanup(deleteSelfNodeRemediationPod)
+		createConfig()
+		DeferCleanup(func() {
+			deleteConfig()
+		})
+	}
+
+	BeforeEach(func() {
+		ensureNamespace(foreignNamespace)
+		ensureNamespace(trustedPrefixNamespace)
+		// createConfig() operates on the suite-level snrConfig fixture
+		snrConfig = shared.GenerateTestConfig()
+		boundarySNR = &v1alpha1.SelfNodeRemediation{}
+		// name the unhealthy node so the manager would act on the CR if the
+		// boundary were not enforced
+		boundarySNR.Name = shared.UnhealthyNodeName
+		dummyDog.Reset()
+		clearEvents()
+	})
+
+	Context("CR created in an untrusted namespace", func() {
+		BeforeEach(func() {
+			boundarySNR.Namespace = foreignNamespace
+			setupAgentPodAndConfig()
+			cleanupSNR()
+			createSNR(boundarySNR, v1alpha1.AutomaticRemediationStrategy)
+		})
+
+		It("is ignored: no finalizer, no taints, no reboot", func() {
+			snrKey := client.ObjectKeyFromObject(boundarySNR)
+
+			// This spec may run first in the suite, before the manager's
+			// informer cache has synced: creates are direct writes but reads
+			// go through the cache, so an unsynced cache returns NotFound.
+			// Establish visibility through the cache first, then assert
+			// inertness.
+			By("the CR is visible (cache synced)")
+			Eventually(func() error {
+				return k8sClient.Client.Get(context.Background(), snrKey, boundarySNR)
+			}, 20*time.Second, 250*time.Millisecond).Should(Succeed())
+
+			By("no finalizer is ever added")
+			Consistently(func() ([]string, error) {
+				err := k8sClient.Client.Get(context.Background(), snrKey, boundarySNR)
+				return boundarySNR.Finalizers, err
+			}, 5*time.Second, 250*time.Millisecond).Should(BeEmpty())
+
+			By("the node is never tainted")
+			ok, err := isTaintExist(controller.NodeNoScheduleTaint)
+			Expect(err).To(Succeed())
+			Expect(ok).To(BeFalse())
+			ok, err = isTaintExist(controller.OutOfServiceTaint)
+			Expect(err).To(Succeed())
+			Expect(ok).To(BeFalse())
+
+			By("the watchdog is never triggered")
+			verifyWatchdogNotTriggered()
+
+			By("no remediation event is emitted")
+			verifyNoEvent("Normal", "RemediationStarted", "Remediation started by SNR manager")
+
+			By("a boundary warning event is emitted on the CR")
+			verifyBoundaryEvent(boundary.EventReasonUntrustedNamespace, "only trusted namespaces are allowed")
+		})
+	})
+
+	Context("terminating foreign CR with the SNR finalizer", func() {
+		BeforeEach(func() {
+			boundarySNR.Namespace = foreignNamespace
+			boundarySNR.Finalizers = []string{controller.SNRFinalizer}
+			boundarySNR.Spec.RemediationStrategy = v1alpha1.ResourceDeletionRemediationStrategy
+			cleanupSNR()
+			Expect(k8sClient.Client.Create(context.Background(), boundarySNR)).To(Succeed())
+			Expect(k8sClient.Client.Delete(context.Background(), boundarySNR)).To(Succeed())
+		})
+
+		It("gets its finalizer released so it can finish deleting", func() {
+			Eventually(func() bool {
+				err := k8sClient.Client.Get(context.Background(), client.ObjectKeyFromObject(boundarySNR), boundarySNR)
+				return apierrors.IsNotFound(err)
+			}, 10*time.Second, 250*time.Millisecond).Should(BeTrue(), "terminating foreign CR should be garbage collected after finalizer release")
+		})
+	})
+
+	Context("CR created in a trusted platform prefix namespace", func() {
+		BeforeEach(func() {
+			boundarySNR.Namespace = trustedPrefixNamespace
+			setupAgentPodAndConfig()
+			cleanupSNR()
+		})
+
+		JustBeforeEach(func() {
+			createSNR(boundarySNR, v1alpha1.AutomaticRemediationStrategy)
+		})
+
+		It("is honored like the operator namespace", func() {
+			// if the boundary wrongly ignored prefix-trusted CRs, remediation
+			// would never start: the manager would never emit RemediationStarted
+			// (the foreign-namespace test proves that negative), and no status
+			// would ever be set. The full reboot dance to the finalizer is
+			// covered by the CR-in-default tests above.
+			verifyEvent("Normal", "RemediationStarted", "Remediation started by SNR manager")
+			snrKey := client.ObjectKeyFromObject(boundarySNR)
+			Eventually(func() (bool, error) {
+				if err := k8sClient.Client.Get(context.Background(), snrKey, boundarySNR); err != nil {
+					return false, err
+				}
+				return meta.IsStatusConditionTrue(boundarySNR.Status.Conditions, "Processing"), nil
+			}, 20*time.Second, 250*time.Millisecond).Should(BeTrue(), "Processing condition should be set for a prefix-trusted CR")
+		})
+	})
+})
