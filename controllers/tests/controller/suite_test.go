@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -166,7 +167,21 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	fakeRecorder = record.NewFakeRecorder(1000)
-	// reconciler for unhealthy node
+	// The trusted-namespace boundary mirrors a deployment in
+	// shared.Namespace; snrNamespace (where existing tests place CRs) is
+	// added as a trusted namespace the way the deployment-level env knob
+	// would. Foreign namespaces for the boundary tests are not in the set.
+	boundaryTrust, err := boundary.NewTrust(shared.Namespace, boundary.WithTrustedNamespaces("default"))
+	Expect(err).ToNot(HaveOccurred())
+	boundaryGate, err := boundary.NewGate(boundaryTrust,
+		boundary.WithClient(k8sClient),
+		boundary.WithRecorder(fakeRecorder),
+		boundary.WithKind("SelfNodeRemediation"),
+		boundary.WithOwnedFinalizers(controllers.SNRFinalizer),
+	)
+	Expect(err).ToNot(HaveOccurred())
+	// reconciler for unhealthy node (SetupWithManager wraps it in a
+	// GatedReconciler using the Gate field)
 	err = (&controllers.SelfNodeRemediationReconciler{
 		Client:                   k8sClient,
 		Log:                      ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("unhealthy node"),
@@ -176,6 +191,7 @@ var _ = BeforeSuite(func() {
 		MyNamespace:              shared.Namespace,
 		Recorder:                 fakeRecorder,
 		IsAgent:                  true,
+		Gate:                     boundaryGate,
 	}).SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -189,6 +205,7 @@ var _ = BeforeSuite(func() {
 		RebootDurationCalculator: shared.MockRebootDurationCalculator{},
 		Recorder:                 fakeRecorder,
 		IsAgent:                  false,
+		Gate:                     boundaryGate,
 	}).SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 

@@ -24,7 +24,7 @@ KUSTOMIZE_API_VERSION = v5
 KUSTOMIZE_VERSION = v5.3.0
 
 # https://pkg.go.dev/sigs.k8s.io/controller-runtime/tools/setup-envtest/env?tab=versions
-ENVTEST_VERSION = v0.0.0-20240215124517-56159419231e
+ENVTEST_VERSION = v0.0.0-20260120065648-aebc15d7c689
 
 # versions at https://github.com/slintes/sort-imports/tags
 SORT_IMPORTS_VERSION = v0.3.0
