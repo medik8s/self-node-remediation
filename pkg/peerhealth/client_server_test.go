@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/medik8s/self-node-remediation/api"
 	"github.com/medik8s/self-node-remediation/api/v1alpha1"
@@ -50,7 +51,7 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		}
 
 		By("Creating server")
-		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout)
+		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout, peerTrust)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Starting server")
@@ -87,6 +88,118 @@ var _ = Describe("Checking health using grpc client and server", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(api.HealthCheckResponseCode(resp.Status)).To(Equal(api.Healthy))
 
+		})
+	})
+
+	Describe("for a node with a foreign-namespace SNR (trusted-namespace boundary)", func() {
+
+		// The trusted set is {self-node-remediation, default} (from the
+		// suite's peerTrust). A SNR in any other namespace must be ignored
+		// by the health-check server even though it names this node: the
+		// controller-side Gate ignores it, and the peer-health server must
+		// not become a bypass that lets a tenant with namespace edit trigger
+		// a peer-driven fence through a foreign CR (CVE-2026-133354).
+		const foreignNamespace = "peerhealth-boundary-tenant-ns"
+
+		BeforeEach(func() {
+			By("pre-cleaning any stale SelfNodeRemediation from earlier specs")
+			// The "unhealthy node" spec creates a trusted-namespace SNR with
+			// no cleanup; without pre-cleaning here its leftover would make
+			// the foreign-only assertion below fail (the trusted leftover
+			// would still be found and reported unhealthy).
+			stale := &v1alpha1.SelfNodeRemediation{}
+			err := k8sClient.Get(context.Background(), client.ObjectKey{
+				Name: nodeName, Namespace: "default",
+			}, stale)
+			if err == nil {
+				_ = k8sClient.Delete(context.Background(), stale)
+			}
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(context.Background(), client.ObjectKey{
+					Name: nodeName, Namespace: "default",
+				}, &v1alpha1.SelfNodeRemediation{}))
+			}, 5*time.Second, 250*time.Millisecond).Should(BeTrue())
+
+			By("creating the foreign namespace")
+			ns := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: foreignNamespace}}
+			err = k8sClient.Create(context.Background(), ns)
+			if !errors.IsAlreadyExists(err) {
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			DeferCleanup(func() {
+				// Delete only the SNR - envtest runs no namespace lifecycle
+				// controller, so a deleted namespace stays Terminating
+				// forever and recreating content in it fails. The namespace
+				// is cleaned up by the envtest teardown.
+				_ = k8sClient.Delete(context.Background(), &v1alpha1.SelfNodeRemediation{
+					ObjectMeta: metav1.ObjectMeta{Name: nodeName, Namespace: foreignNamespace}})
+			})
+		})
+
+		It("should return healthy when only a foreign-namespace SNR exists", func() {
+			By("creating a foreign-namespace SNR naming this node")
+			snr := &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nodeName,
+					Namespace: foreignNamespace,
+					OwnerReferences: []metav1.OwnerReference{
+						{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), snr)).To(Succeed())
+
+			By("calling isHealthy - the foreign SNR must be ignored")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			resp, err := phClient.IsHealthy(ctx, &HealthRequest{
+				NodeName: nodeName,
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(api.HealthCheckResponseCode(resp.Status)).To(Equal(api.Healthy))
+		})
+
+		It("should return unhealthy when a trusted-namespace SNR also exists", func() {
+			By("creating a foreign-namespace SNR naming this node")
+			foreignSNR := &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nodeName,
+					Namespace: foreignNamespace,
+					OwnerReferences: []metav1.OwnerReference{
+						{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+					},
+				},
+			}
+			err := k8sClient.Create(context.Background(), foreignSNR)
+			if !errors.IsAlreadyExists(err) {
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			By("creating a trusted-namespace SNR naming this node")
+			trustedSNR := &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nodeName,
+					Namespace: "default",
+					OwnerReferences: []metav1.OwnerReference{
+						{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), trustedSNR)).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(context.Background(), trustedSNR)
+			})
+
+			By("calling isHealthy - the trusted SNR must still be honored")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			Eventually(func() bool {
+				resp, err := phClient.IsHealthy(ctx, &HealthRequest{
+					NodeName: nodeName,
+				})
+				return err == nil && api.HealthCheckResponseCode(resp.Status) == api.Unhealthy
+			}, time.Second*5, time.Millisecond*250).Should(BeTrue())
 		})
 	})
 
