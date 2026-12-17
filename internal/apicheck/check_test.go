@@ -2,6 +2,7 @@ package apicheck
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"testing"
 	"time"
@@ -10,15 +11,22 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	configv1 "github.com/openshift/api/config/v1"
 
 	selfNodeRemediation "github.com/medik8s/self-node-remediation/v5/api"
 	"github.com/medik8s/self-node-remediation/v5/internal/certificates"
 	"github.com/medik8s/self-node-remediation/v5/internal/peerhealth"
 	"github.com/medik8s/self-node-remediation/v5/internal/peers"
+	"github.com/medik8s/self-node-remediation/v5/internal/tlspolicy"
 	snrwebhook "github.com/medik8s/self-node-remediation/v5/internal/webhook/v1alpha1"
 )
 
@@ -52,6 +60,51 @@ var _ = Describe("ApiConnectivityCheck", func() {
 		}
 	})
 
+	It("applies the current group to new mutual TLS connections with cached peer certificates", func(ctx SpecContext) {
+		ca, cert, key, err := certificates.CreateCerts()
+		Expect(err).NotTo(HaveOccurred())
+		config.CertReader = &certificates.MemoryCertStorage{CaPem: ca, CertPem: cert, KeyPem: key}
+		// Establish the credential cache before switching to an enforced policy.
+		_, err = apiCheck.clientCredentials()
+		Expect(err).NotTo(HaveOccurred())
+		scheme := runtime.NewScheme()
+		Expect(configv1.Install(scheme)).To(Succeed())
+		api := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+		api.Spec.TLSAdherence = configv1.TLSAdherencePolicyStrictAllComponents
+		api.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileCustomType,
+			Custom: &configv1.CustomTLSProfile{TLSProfileSpec: configv1.TLSProfileSpec{
+				MinTLSVersion: configv1.VersionTLS12, Ciphers: []string{"ECDHE-RSA-AES128-GCM-SHA256"},
+				Groups: []configv1.TLSGroup{configv1.TLSGroupSecP384r1},
+			}},
+		}
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(api).Build()
+		config.TLSPolicy, err = tlspolicy.Load(ctx, reader)
+		Expect(err).NotTo(HaveOccurred())
+		server, err := certificates.GetServerCredentialsFromCerts(config.CertReader, config.TLSPolicy)
+		Expect(err).NotTo(HaveOccurred())
+		client, err := apiCheck.clientCredentials()
+		Expect(err).NotTo(HaveOccurred())
+		local, remote := net.Pipe()
+		defer local.Close()
+		defer remote.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		Expect(local.SetDeadline(deadline)).To(Succeed())
+		Expect(remote.SetDeadline(deadline)).To(Succeed())
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := server.ServerHandshake(remote)
+			done <- err
+		}()
+		_, auth, err := client.ClientHandshake(ctx, client.Info().ServerName, local)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(<-done).To(Succeed())
+		state := auth.(credentials.TLSInfo).State
+		Expect(state.CurveID).To(Equal(tls.CurveP384))
+		Expect(state.Version).To(Equal(uint16(tls.VersionTLS13)))
+		Expect(state.VerifiedChains).NotTo(BeEmpty())
+	})
+
 	DescribeTable("getHealthStatusFromPeer connects to IP literals",
 		func(network, ip string) {
 			listener, err := net.Listen(network, net.JoinHostPort(ip, "0"))
@@ -68,7 +121,7 @@ var _ = Describe("ApiConnectivityCheck", func() {
 			config.PeerHealthPort = listener.Addr().(*net.TCPAddr).Port
 			config.PeerDialTimeout = 5 * time.Second
 
-			serverCreds, err := certificates.GetServerCredentialsFromCerts(config.CertReader)
+			serverCreds, err := certificates.GetServerCredentialsFromCerts(config.CertReader, nil)
 			Expect(err).NotTo(HaveOccurred())
 			server := grpc.NewServer(grpc.Creds(serverCreds))
 			peerhealth.RegisterPeerHealthServer(server, &healthyPeerServer{})

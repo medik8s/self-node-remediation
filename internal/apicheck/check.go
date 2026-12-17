@@ -2,6 +2,7 @@ package apicheck
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/medik8s/self-node-remediation/v5/internal/peerhealth"
 	"github.com/medik8s/self-node-remediation/v5/internal/peers"
 	"github.com/medik8s/self-node-remediation/v5/internal/reboot"
+	"github.com/medik8s/self-node-remediation/v5/internal/tlspolicy"
 	"github.com/medik8s/self-node-remediation/v5/internal/utils"
 	snrwebhook "github.com/medik8s/self-node-remediation/v5/internal/webhook/v1alpha1"
 )
@@ -49,7 +51,7 @@ type ApiConnectivityCheck struct {
 	config                 *ApiConnectivityCheckConfig
 	errorCount             int
 	timeOfLastPeerResponse time.Time
-	clientCreds            credentials.TransportCredentials
+	peerTLS                *tls.Config
 	mutex                  sync.Mutex
 	controlPlaneManager    *controlplane.Manager
 	// healthStatusGetter collects the answers of a batch of peers, defaults to getHealthStatusFromPeers (overridable in tests).
@@ -67,6 +69,7 @@ type ApiConnectivityCheckConfig struct {
 	Rebooter                  reboot.Rebooter
 	Cfg                       *rest.Config
 	CertReader                certificates.CertStorageReader
+	TLSPolicy                 *tlspolicy.Policy
 	ApiServerTimeout          time.Duration
 	PeerDialTimeout           time.Duration
 	PeerRequestTimeout        time.Duration
@@ -489,7 +492,8 @@ func (c *ApiConnectivityCheck) getHealthStatusFromPeer(endpointIp corev1.PodIP, 
 	logger := c.config.Log.WithValues("IP", endpointIp.IP)
 	logger.Info("getting health status from peer")
 
-	if err := c.initClientCreds(); err != nil {
+	clientCreds, err := c.clientCredentials()
+	if err != nil {
 		logger.Error(err, "failed to init client credentials")
 		results <- peerResponse{peer: endpointIp, code: selfNodeRemediation.RequestFailed}
 		return
@@ -497,7 +501,7 @@ func (c *ApiConnectivityCheck) getHealthStatusFromPeer(endpointIp corev1.PodIP, 
 
 	// net.JoinHostPort correctly brackets IPv6 addresses (e.g. "[fd01::14]:30001")
 	serverAddr := net.JoinHostPort(endpointIp.IP, strconv.Itoa(c.config.PeerHealthPort))
-	phClient, err := peerhealth.NewClient(serverAddr, c.config.PeerDialTimeout, c.config.Log.WithName("peerhealth client"), c.clientCreds)
+	phClient, err := peerhealth.NewClient(serverAddr, c.config.PeerDialTimeout, c.config.Log.WithName("peerhealth client"), clientCreds)
 	if err != nil {
 		logger.Error(err, "failed to init grpc client")
 		results <- peerResponse{peer: endpointIp, code: selfNodeRemediation.RequestFailed}
@@ -525,17 +529,23 @@ func (c *ApiConnectivityCheck) getHealthStatusFromPeer(endpointIp corev1.PodIP, 
 	return
 }
 
-func (c *ApiConnectivityCheck) initClientCreds() error {
+// Cache the certificate and trust roots so peer checks can run during an API
+// outage. Each new connection gets a fresh copy with the current TLS groups.
+func (c *ApiConnectivityCheck) clientCredentials() (credentials.TransportCredentials, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	if c.clientCreds == nil {
-		clientCreds, err := certificates.GetClientCredentialsFromCerts(c.config.CertReader)
+	if c.peerTLS == nil {
+		config, err := certificates.PeerClientConfig(c.config.CertReader)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		c.clientCreds = clientCreds
+		c.peerTLS = config
 	}
-	return nil
+	config := c.peerTLS.Clone()
+	if c.config.TLSPolicy != nil {
+		c.config.TLSPolicy.Apply(config)
+	}
+	return credentials.NewTLS(config), nil
 }
 
 // sumPeersResponses reads nodesBatchCount answers from responsesChan and counts them per kind; api errors coming

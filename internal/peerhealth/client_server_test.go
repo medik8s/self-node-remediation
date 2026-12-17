@@ -7,6 +7,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/credentials"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -50,7 +51,7 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		}
 
 		By("Creating server")
-		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout)
+		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout, nil)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Starting server")
@@ -61,11 +62,11 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		}()
 
 		By("Creating client credentials")
-		clientCreds, err := certificates.GetClientCredentialsFromCerts(certReader)
+		clientConfig, err := certificates.PeerClientConfig(certReader)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Creating client")
-		phClient, err = NewClient("127.0.0.1:9000", 5*time.Second, ctrl.Log.WithName("peerhealth test").WithName("phClient"), clientCreds)
+		phClient, err = NewClient("127.0.0.1:9000", 5*time.Second, ctrl.Log.WithName("peerhealth test").WithName("phClient"), credentials.NewTLS(clientConfig))
 		Expect(err).ToNot(HaveOccurred())
 
 	})

@@ -17,6 +17,7 @@ import (
 	"github.com/medik8s/self-node-remediation/v5/api/v1alpha1"
 	"github.com/medik8s/self-node-remediation/v5/internal/certificates"
 	"github.com/medik8s/self-node-remediation/v5/internal/controller"
+	"github.com/medik8s/self-node-remediation/v5/internal/tlspolicy"
 )
 
 const (
@@ -42,17 +43,19 @@ type Server struct {
 	reader           client.Reader
 	log              logr.Logger
 	certReader       certificates.CertStorageReader
+	policy           *tlspolicy.Policy
 	port             int
 	apiServerTimeout time.Duration
 }
 
 // NewServer returns a new Server
-func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration) (*Server, error) {
+func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration, policy *tlspolicy.Policy) (*Server, error) {
 	return &Server{
 		c:                c,
 		reader:           reader,
 		log:              log,
 		certReader:       certReader,
+		policy:           policy,
 		port:             port,
 		apiServerTimeout: apiServerTimeout,
 	}, nil
@@ -61,7 +64,7 @@ func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int,
 // Start implements Runnable for usage by manager
 func (s *Server) Start(ctx context.Context) error {
 
-	serverCreds, err := certificates.GetServerCredentialsFromCerts(s.certReader)
+	serverCreds, err := certificates.GetServerCredentialsFromCerts(s.certReader, s.policy)
 	if err != nil {
 		s.log.Error(err, "failed to get server credentials")
 		return err

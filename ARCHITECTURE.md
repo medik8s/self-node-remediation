@@ -103,4 +103,4 @@ Implemented on **`SelfNodeRemediation.spec.remediationStrategy`**:
 ## Networking and TLS
 
 - Agents expose **gRPC** on **host port** ( **`HOST_PORT`** env / **`spec.hostPort`** ) for peer health checks — cluster firewall must allow **node ↔ node** traffic on that port.
-- **TLS** for gRPC uses certificates provided via **`internal/certificates`** (Kubernetes Secret storage, reader from operator namespace).
+- **TLS** for gRPC uses certificates provided via **`internal/certificates`** (Kubernetes Secret storage, reader from operator namespace). New peer connections use the current OpenShift group preferences and retain mutual authentication and a TLS 1.3 minimum. Every replica watches the profile and adherence settings for HTTPS listeners.

@@ -6,38 +6,44 @@ import (
 	"fmt"
 
 	"google.golang.org/grpc/credentials"
+
+	"github.com/medik8s/self-node-remediation/v5/internal/tlspolicy"
 )
 
 const TLSMinVersion = tls.VersionTLS13
 
-func GetServerCredentialsFromCerts(certReader CertStorageReader) (credentials.TransportCredentials, error) {
+func GetServerCredentialsFromCerts(certReader CertStorageReader, policy *tlspolicy.Policy) (credentials.TransportCredentials, error) {
 
 	keyPair, pool, err := prepareCredentials(certReader)
 	if err != nil {
 		return nil, err
 	}
 
-	return credentials.NewTLS(&tls.Config{
+	config := &tls.Config{
 		Certificates: []tls.Certificate{*keyPair},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
 		MinVersion:   TLSMinVersion,
-	}), nil
+	}
+	if policy != nil {
+		policy.Configure(config)
+	}
+	return credentials.NewTLS(config), nil
 }
 
-func GetClientCredentialsFromCerts(certReader CertStorageReader) (credentials.TransportCredentials, error) {
+func PeerClientConfig(certReader CertStorageReader) (*tls.Config, error) {
 
 	keyPair, pool, err := prepareCredentials(certReader)
 	if err != nil {
 		return nil, err
 	}
 
-	return credentials.NewTLS(&tls.Config{
+	return &tls.Config{
 		Certificates: []tls.Certificate{*keyPair},
 		RootCAs:      pool,
 		ServerName:   fixedCertIP.String(),
 		MinVersion:   TLSMinVersion,
-	}), nil
+	}, nil
 }
 
 func prepareCredentials(certReader CertStorageReader) (*tls.Certificate, *x509.CertPool, error) {
