@@ -32,8 +32,6 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	pkgruntime "k8s.io/apimachinery/pkg/runtime"
@@ -56,7 +54,6 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	machinev1beta1 "github.com/openshift/api/machine/v1beta1"
-	openshifttls "github.com/openshift/controller-runtime-common/pkg/tls"
 
 	selfnoderemediationv1alpha1 "github.com/medik8s/self-node-remediation/v5/api/v1alpha1"
 	"github.com/medik8s/self-node-remediation/v5/internal/apicheck"
@@ -68,6 +65,7 @@ import (
 	"github.com/medik8s/self-node-remediation/v5/internal/reboot"
 	"github.com/medik8s/self-node-remediation/v5/internal/snrconfighelper"
 	"github.com/medik8s/self-node-remediation/v5/internal/template"
+	"github.com/medik8s/self-node-remediation/v5/internal/tlspolicy"
 	"github.com/medik8s/self-node-remediation/v5/internal/utils"
 	"github.com/medik8s/self-node-remediation/v5/internal/watchdog"
 	webhookv1alpha1 "github.com/medik8s/self-node-remediation/v5/internal/webhook/v1alpha1"
@@ -145,28 +143,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Fetch the TLS profile from the APIServer resource
-	isOpenShift := true
 	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer fetchCancel()
-	tlsProfile, err := openshifttls.FetchAPIServerTLSProfile(fetchCtx, setupClient)
+	policy, err := tlspolicy.Load(fetchCtx, setupClient)
+	fetchCancel()
 	if err != nil {
-		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-			setupLog.Info("Not on OpenShift, using default TLS settings")
-			isOpenShift = false
-		} else {
-			setupLog.Error(err, "failed to fetch TLS profile")
-			os.Exit(1)
-		}
+		setupLog.Error(err, "unable to load TLS policy")
+		os.Exit(1)
 	}
-
-	// Create the TLS configuration function for the server endpoints
-	if isOpenShift {
-		tlsConfig, unsupported := openshifttls.NewTLSConfigFromProfile(tlsProfile)
-		if len(unsupported) > 0 {
-			setupLog.Info("Unsupported TLS ciphers ignored", "ciphers", unsupported)
-		}
-		tlsOpts = append(tlsOpts, tlsConfig)
+	if policy != nil {
+		tlsOpts = append(tlsOpts, policy.Configure)
 	}
 
 	// Configure cache options based on manager vs agent mode
@@ -250,28 +235,17 @@ func main() {
 		setupLog.Error(err, "unable to verify out-of-service taint support. out-of-service taint isn't supported")
 	}
 
-	mgrCtx, mgrCtxCancel := context.WithCancel(ctrl.SetupSignalHandler())
-	defer mgrCtxCancel()
+	mgrCtx := ctrl.SetupSignalHandler()
 
 	if isManager {
 		initSelfNodeRemediationManager(mgr)
 	} else {
-		initSelfNodeRemediationAgent(mgr)
+		initSelfNodeRemediationAgent(mgr, policy)
 	}
 
-	// Set up the TLS security profile watcher controller.
-	// This will trigger a graceful shutdown when the TLS profile changes
-	if isOpenShift {
-		watcher := &openshifttls.SecurityProfileWatcher{
-			Client:                mgr.GetClient(),
-			InitialTLSProfileSpec: tlsProfile,
-			OnProfileChange: func(_ context.Context, _, _ configv1.TLSProfileSpec) {
-				setupLog.Info("TLS profile changed, restarting")
-				mgrCtxCancel()
-			},
-		}
-		if err := watcher.SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to set up TLS profile watcher")
+	if policy != nil {
+		if err := policy.Watch(mgr); err != nil {
+			setupLog.Error(err, "unable to watch TLS policy")
 			os.Exit(1)
 		}
 	}
@@ -401,7 +375,7 @@ func getApiConnectivityCheckConfigFromEnv() *apicheck.ApiConnectivityCheckConfig
 	}
 }
 
-func initSelfNodeRemediationAgent(mgr manager.Manager) {
+func initSelfNodeRemediationAgent(mgr manager.Manager, policy *tlspolicy.Policy) {
 	setupLog.Info("Starting as a self node remediation agent that should run as part of the daemonset")
 
 	myNodeName := os.Getenv(nodeNameEnvVar)
@@ -484,6 +458,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 	apiConnectivityCheckConfig.Rebooter = rebooter
 	apiConnectivityCheckConfig.Cfg = mgr.GetConfig()
 	apiConnectivityCheckConfig.CertReader = certReader
+	apiConnectivityCheckConfig.TLSPolicy = policy
 	apiConnectivityCheckConfig.Recorder = mgr.GetEventRecorderFor("ApiConnectivityCheck")
 
 	controlPlaneManager := controlplane.NewManager(myNodeName, mgr.GetClient())
@@ -517,7 +492,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 
 	setupLog.Info("init grpc server")
 	// TODO make port configurable?
-	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout)
+	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout, policy)
 	if err != nil {
 		setupLog.Error(err, "failed to init grpc server")
 		os.Exit(1)

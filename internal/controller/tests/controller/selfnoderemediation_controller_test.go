@@ -625,6 +625,7 @@ var _ = Describe("SNR Controller", func() {
 					cpPeerHealthPort,
 					certReader,
 					5*time.Second,
+					nil,
 				)
 				Expect(err).ToNot(HaveOccurred())
 				serverCtx, cancelServer := context.WithCancel(context.Background())
