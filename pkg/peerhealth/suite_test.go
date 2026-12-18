@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap/zapcore"
@@ -38,6 +39,7 @@ var reader *ReaderWrapper
 var testEnv *envtest.Environment
 var snrReconciler *controllers.SelfNodeRemediationReconciler
 var cancelFunc context.CancelFunc
+var peerTrust *boundary.Trust
 
 var _ = BeforeSuite(func() {
 	opts := zap.Options{
@@ -83,11 +85,19 @@ var _ = BeforeSuite(func() {
 	}
 
 	// we need a reconciler for getting last SNR namespace
+	peerTrust, err = boundary.NewTrust("self-node-remediation", boundary.WithTrustedNamespaces("default"))
+	Expect(err).ToNot(HaveOccurred())
+	peerGate, err := boundary.NewGate(peerTrust,
+		boundary.WithClient(k8sClient),
+		boundary.WithRecorder(record.NewFakeRecorder(1000)),
+		boundary.WithOwnedFinalizers(controllers.SNRFinalizer))
+	Expect(err).ToNot(HaveOccurred())
 	snrReconciler = &controllers.SelfNodeRemediationReconciler{
 		Client:     k8sClient,
 		Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("peer node"),
 		MyNodeName: nodeName,
 		Recorder:   record.NewFakeRecorder(1000),
+		Gate:       peerGate,
 	}
 	err = snrReconciler.SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
