@@ -148,6 +148,7 @@ func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error
 func (r *SelfNodeRemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {
 	// Check before dispatch so both the manager and the agent ignore foreign requests.
 	if req.Namespace == "" || !r.Trust.IsTrusted(req.Namespace) {
+		r.Log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", req.Namespace, "name", req.Name)
 		return ctrl.Result{}, nil
 	}
 

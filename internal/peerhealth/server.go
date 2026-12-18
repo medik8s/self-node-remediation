@@ -125,6 +125,7 @@ func (s *Server) IsHealthy(ctx context.Context, request *HealthRequest) (*Health
 	// return healthy only if no snr matches that node
 	for i := range snrs.Items {
 		if !s.trust.IsTrusted(snrs.Items[i].Namespace) {
+			s.log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", snrs.Items[i].Namespace, "name", snrs.Items[i].Name)
 			continue
 		}
 		snrMatches, _, err := controller.IsSNRMatching(ctx, s.c, &snrs.Items[i], nodeName, request.GetMachineName(), s.log)
