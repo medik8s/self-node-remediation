@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -65,6 +66,11 @@ var (
 	snrConfig                  *selfnoderemediationv1alpha1.SelfNodeRemediationConfig
 	apiConnectivityCheckConfig *apicheck.ApiConnectivityCheckConfig
 	cfg                        *rest.Config
+	// boundaryTrust is package-level so specs can pass it to the peerhealth
+	// server they start (the health-check serving path is gated too). It
+	// mirrors a deployment in shared.Namespace and trusts snrNamespace
+	// ("default"), where the existing specs place their CRs.
+	boundaryTrust *boundary.Trust
 )
 
 var unhealthyNodeNamespacedName = client.ObjectKey{
@@ -175,6 +181,12 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	fakeRecorder = record.NewFakeRecorder(1000)
+	// The trusted-namespace boundary mirrors a deployment in
+	// shared.Namespace; snrNamespace (where existing tests place CRs) is
+	// added as a trusted namespace. Foreign namespaces for the boundary
+	// tests are not in the set.
+	boundaryTrust, err = boundary.NewTrust(shared.Namespace, boundary.WithTrustedNamespaces(snrNamespace))
+	Expect(err).ToNot(HaveOccurred())
 	// reconciler for unhealthy node
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
@@ -188,6 +200,7 @@ var _ = BeforeSuite(func() {
 			MyNamespace:              shared.Namespace,
 			Recorder:                 fakeRecorder,
 			IsAgent:                  true,
+			Trust:                    boundaryTrust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 
@@ -204,6 +217,7 @@ var _ = BeforeSuite(func() {
 			RebootDurationCalculator: shared.MockRebootDurationCalculator{},
 			Recorder:                 fakeRecorder,
 			IsAgent:                  false,
+			Trust:                    boundaryTrust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 

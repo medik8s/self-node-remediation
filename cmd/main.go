@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"github.com/pkg/errors"
 	"go.uber.org/zap/zapcore"
 
@@ -318,6 +319,16 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 		os.Exit(1)
 	}
 
+	// Trusted-namespace boundary (CVE-2026-133354): the operator's own
+	// namespace plus the openshift-workload-availability prefix. Fail fast:
+	// an operator that cannot build its boundary must not run, because it
+	// would honor tenant-created CRs again.
+	trust, err := boundary.NewTrust(ns)
+	if err != nil {
+		setupLog.Error(err, "failed to build the trusted-namespace boundary")
+		os.Exit(1)
+	}
+
 	calculator := reboot.NewCalculator(
 		mgr.GetClient(),
 		ctrl.Log.WithName("rebootDurationCalculator"),
@@ -364,6 +375,7 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 		MyNodeName:               myNodeName,
 		MyNamespace:              ns,
 		IsAgent:                  false,
+		Trust:                    trust,
 	}
 
 	if err = snrReconciler.SetupWithManager(mgr); err != nil {
@@ -414,6 +426,15 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 	ns, err := utils.GetDeploymentNamespace()
 	if err != nil {
 		setupLog.Error(err, "unable to get the deployment namespace")
+		os.Exit(1)
+	}
+
+	// Same trusted-namespace boundary as the manager: the agent must ignore
+	// foreign-namespace CRs too (it is the component that reboots the node,
+	// and its peer-health server is the health-check endpoint peers query).
+	trust, err := boundary.NewTrust(ns)
+	if err != nil {
+		setupLog.Error(err, "failed to build the trusted-namespace boundary")
 		os.Exit(1)
 	}
 
@@ -506,6 +527,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 		MyNodeName:  myNodeName,
 		MyNamespace: ns,
 		IsAgent:     true,
+		Trust:       trust,
 	}
 
 	if err = snrReconciler.SetupWithManager(mgr); err != nil {
@@ -515,7 +537,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 
 	setupLog.Info("init grpc server")
 	// TODO make port configurable?
-	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout)
+	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), apiConnectivityCheckConfig.PeerHealthPort, certReader, apiConnectivityCheckConfig.ApiServerTimeout, trust)
 	if err != nil {
 		setupLog.Error(err, "failed to init grpc server")
 		os.Exit(1)

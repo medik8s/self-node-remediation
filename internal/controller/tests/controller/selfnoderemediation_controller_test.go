@@ -621,6 +621,7 @@ var _ = Describe("SNR Controller", func() {
 					cpPeerHealthPort,
 					certReader,
 					5*time.Second,
+					boundaryTrust,
 				)
 				Expect(err).ToNot(HaveOccurred())
 				serverCtx, cancelServer := context.WithCancel(context.Background())
@@ -1192,3 +1193,91 @@ func createConfig() {
 	}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
 }
+
+var _ = Describe("SNR trusted-namespace boundary", func() {
+	const foreignNamespace = "snr-boundary-tenant-ns"
+	const trustedPrefixNamespace = "openshift-workload-availability-eu"
+
+	ensureNamespace := func(name string) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := k8sClient.Client.Create(context.Background(), ns); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "failed to create namespace %s: %v", name, err)
+		}
+	}
+
+	deleteSNR := func(namespace string) {
+		DeferCleanup(func() {
+			_ = k8sClient.Client.Delete(context.Background(), &v1alpha1.SelfNodeRemediation{
+				ObjectMeta: metav1.ObjectMeta{Name: shared.UnhealthyNodeName, Namespace: namespace},
+			})
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Client.Get(context.Background(),
+					client.ObjectKey{Name: shared.UnhealthyNodeName, Namespace: namespace},
+					&v1alpha1.SelfNodeRemediation{}))
+			}, 10*time.Second, 250*time.Millisecond).Should(BeTrue())
+		})
+	}
+
+	newBoundarySNR := func(namespace string) *v1alpha1.SelfNodeRemediation {
+		return &v1alpha1.SelfNodeRemediation{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      shared.UnhealthyNodeName,
+				Namespace: namespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{Name: "Dummy", Kind: "NodeHealthCheck", APIVersion: "Dummy", UID: "Dummy"},
+				},
+			},
+		}
+	}
+
+	BeforeEach(func() {
+		// envtest runs no namespace lifecycle controller, so the namespaces
+		// are intentionally never deleted and are reused across specs.
+		ensureNamespace(foreignNamespace)
+		ensureNamespace(trustedPrefixNamespace)
+	})
+
+	Context("CR created in an untrusted namespace", func() {
+		It("is ignored: no finalizer and no status are ever added", func() {
+			deleteSNR(foreignNamespace)
+			snr := newBoundarySNR(foreignNamespace)
+			Expect(k8sClient.Client.Create(context.Background(), snr)).To(Succeed())
+
+			snrKey := client.ObjectKeyFromObject(snr)
+			By("waiting for the CR to become visible to the cached client")
+			Eventually(func() error {
+				return k8sClient.Client.Get(context.Background(), snrKey, snr)
+			}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+
+			By("asserting the reconciler never touches it")
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Client.Get(context.Background(), snrKey, snr)).To(Succeed())
+				g.Expect(controllerutil.ContainsFinalizer(snr, controller.SNRFinalizer)).To(BeFalse(),
+					"the finalizer must not be added for an untrusted namespace")
+				g.Expect(snr.Status.Conditions).To(BeEmpty(),
+					"no status must be written for an untrusted namespace")
+			}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Context("CR created in an openshift-workload-availability-prefixed namespace", func() {
+		It("is processed like a trusted CR", func() {
+			deleteSNR(trustedPrefixNamespace)
+			snr := newBoundarySNR(trustedPrefixNamespace)
+			Expect(k8sClient.Client.Create(context.Background(), snr)).To(Succeed())
+
+			snrKey := client.ObjectKeyFromObject(snr)
+			By("asserting the reconciler processes it past the gate")
+			// Without a SelfNodeRemediationConfig the trusted path writes the
+			// Disabled condition; with one it adds the finalizer. Either
+			// proves the CR was processed (as opposed to the foreign CR above,
+			// which is never touched).
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Client.Get(context.Background(), snrKey, snr)).To(Succeed())
+				g.Expect(
+					controllerutil.ContainsFinalizer(snr, controller.SNRFinalizer) || len(snr.Status.Conditions) > 0,
+				).To(BeTrue(), "the trusted-prefix CR must be processed")
+			}, 10*time.Second, 250*time.Millisecond).Should(Succeed())
+		})
+	})
+})
