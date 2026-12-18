@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"context"
+	"os"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -20,10 +21,19 @@ var _ = Describe("SelfNodeRemediation Validation", func() {
 		var outOfServiceStrategy *remediationv1alpha1.SelfNodeRemediation
 		var validator *SNRValidator
 
+		const testNamespace = "self-node-remediation"
+
 		BeforeEach(func() {
+			// The trusted-namespace boundary fails closed when
+			// DEPLOYMENT_NAMESPACE is unset; set it so the strategy
+			// assertions reach validateStrategy.
+			os.Setenv("DEPLOYMENT_NAMESPACE", testNamespace)
+			DeferCleanup(func() { os.Unsetenv("DEPLOYMENT_NAMESPACE") })
+
 			snrValid = &remediationv1alpha1.SelfNodeRemediation{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "test",
+					Name:      "test",
+					Namespace: testNamespace,
 				},
 				Spec: remediationv1alpha1.SelfNodeRemediationSpec{
 					RemediationStrategy: remediationv1alpha1.ResourceDeletionRemediationStrategy,
@@ -31,7 +41,8 @@ var _ = Describe("SelfNodeRemediation Validation", func() {
 			}
 			outOfServiceStrategy = &remediationv1alpha1.SelfNodeRemediation{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "test",
+					Name:      "test",
+					Namespace: testNamespace,
 				},
 				Spec: remediationv1alpha1.SelfNodeRemediationSpec{
 					RemediationStrategy: remediationv1alpha1.OutOfServiceTaintRemediationStrategy,
