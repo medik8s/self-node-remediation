@@ -18,6 +18,10 @@ package v1alpha1
 
 import (
 	"context"
+	"errors"
+	"fmt"
+
+	"github.com/medik8s/common/pkg/boundary"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -30,28 +34,41 @@ var (
 	webhookRemediationLog = logf.Log.WithName("selfnoderemediation-resource")
 )
 
-func SetupSNRWebhookWithManager(mgr ctrl.Manager) error {
+// SetupSNRWebhookWithManager registers the SelfNodeRemediation validating
+// webhook. The trust must come from deployment-level configuration (see
+// boundary.NewTrust); it fails closed when it is nil.
+func SetupSNRWebhookWithManager(mgr ctrl.Manager, trust *boundary.Trust) error {
+	if trust == nil {
+		return fmt.Errorf("SNR webhook requires a non-nil trusted-namespace boundary (fail closed)")
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &remediationv1alpha1.SelfNodeRemediation{}).
-		WithValidator(&SNRValidator{}).
+		WithValidator(&SNRValidator{trust: trust}).
 		Complete()
 }
 
 //+kubebuilder:webhook:path=/validate-self-node-remediation-medik8s-io-v1alpha1-selfnoderemediation,mutating=false,failurePolicy=ignore,sideEffects=None,groups=self-node-remediation.medik8s.io,resources=selfnoderemediations,verbs=create;update,versions=v1alpha1,name=vselfnoderemediation.kb.io,admissionReviewVersions=v1
 
-type SNRValidator struct{}
+// SNRValidator validates SelfNodeRemediation CRs. The webhook is fast
+// feedback only: the controller-side boundary gate re-checks every reconcile
+// (covering pre-existing CRs and CRs created while the webhook was
+// unavailable), which is why failurePolicy=ignore below is safe — a webhook
+// outage never re-opens the boundary.
+type SNRValidator struct {
+	trust *boundary.Trust
+}
 
 var _ admission.Validator[*remediationv1alpha1.SelfNodeRemediation] = &SNRValidator{}
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
-func (v *SNRValidator) ValidateCreate(_ context.Context, snr *remediationv1alpha1.SelfNodeRemediation) (admission.Warnings, error) {
+func (v *SNRValidator) ValidateCreate(ctx context.Context, snr *remediationv1alpha1.SelfNodeRemediation) (admission.Warnings, error) {
 	webhookRemediationLog.Info("validate create", "name", snr.Name)
-	return admission.Warnings{}, validateStrategy(snr.Spec)
+	return admission.Warnings{}, errors.Join(validateStrategy(snr.Spec), validateNamespaceBoundary(v.trust, snr, nil))
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
-func (v *SNRValidator) ValidateUpdate(_ context.Context, _, snr *remediationv1alpha1.SelfNodeRemediation) (admission.Warnings, error) {
+func (v *SNRValidator) ValidateUpdate(ctx context.Context, oldSNR, snr *remediationv1alpha1.SelfNodeRemediation) (admission.Warnings, error) {
 	webhookRemediationLog.Info("validate update", "name", snr.Name)
-	return admission.Warnings{}, validateStrategy(snr.Spec)
+	return admission.Warnings{}, errors.Join(validateStrategy(snr.Spec), validateNamespaceBoundary(v.trust, snr, oldSNR))
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type

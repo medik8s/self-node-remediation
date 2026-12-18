@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -108,7 +109,11 @@ var _ = BeforeSuite(func() {
 	err = SetupSNRTemplateWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupSNRWebhookWithManager(mgr)
+	// The trust mirrors a deployment on the "operator-ns" namespace; the
+	// webhook's boundary behavior is covered by the unit tests.
+	testTrust, err := boundary.NewTrust("operator-ns")
+	Expect(err).NotTo(HaveOccurred())
+	err = SetupSNRWebhookWithManager(mgr, testTrust)
 	Expect(err).NotTo(HaveOccurred())
 
 	//+kubebuilder:scaffold:webhook
