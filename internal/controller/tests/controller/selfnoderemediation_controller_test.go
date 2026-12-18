@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	commonlabels "github.com/medik8s/common/pkg/labels"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -39,7 +40,7 @@ import (
 )
 
 const (
-	snrNamespace = "default"
+	snrNamespace = shared.Namespace
 )
 
 var _ = Describe("SNR Controller", func() {
@@ -614,6 +615,8 @@ var _ = Describe("SNR Controller", func() {
 				// Scenario-specific setup: Start peerhealth gRPC server on localhost representing the peer CP node
 				//    It uses the direct API reader (not the failure-simulation wrapper) so it can
 				//    still list SNR CRs even when ShouldSimulateFailure is true
+				trust, err := boundary.NewTrust(shared.Namespace)
+				Expect(err).NotTo(HaveOccurred())
 				phServer, err := peerhealth.NewServer(
 					k8sClient.Client,
 					k8sClient.Reader,
@@ -621,6 +624,7 @@ var _ = Describe("SNR Controller", func() {
 					cpPeerHealthPort,
 					certReader,
 					5*time.Second,
+					trust,
 				)
 				Expect(err).ToNot(HaveOccurred())
 				serverCtx, cancelServer := context.WithCancel(context.Background())
