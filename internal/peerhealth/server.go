@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"google.golang.org/grpc"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,10 +45,33 @@ type Server struct {
 	certReader       certificates.CertStorageReader
 	port             int
 	apiServerTimeout time.Duration
+	// trust enforces the trusted-namespace boundary (CVE-2026-133354) at the
+	// health-check serving path: a SelfNodeRemediation CR created outside the
+	// trusted namespaces must never make this server report its node as
+	// unhealthy, regardless of whether the controller-side Gate also ignores
+	// it. The peer-health server is a separate decision path from the
+	// reconcile loop - peers query it over gRPC and act on its verdict, so an
+	// ungated match here could lead peers to fence the node even though the
+	// controller never processed the foreign CR.
+	trust *boundary.Trust
 }
 
-// NewServer returns a new Server
-func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration) (*Server, error) {
+// NewServer returns a new Server. trust must come from deployment-level
+// configuration (see boundary.NewTrust); it fails closed when nil, refusing
+// to serve health checks that could otherwise honor foreign-namespace CRs.
+func NewServer(
+	c client.Client,
+	reader client.Reader,
+	log logr.Logger,
+	port int,
+	certReader certificates.CertStorageReader,
+	apiServerTimeout time.Duration,
+	trust *boundary.Trust,
+) (*Server, error) {
+	if trust == nil {
+		return nil, fmt.Errorf("peer health server requires a non-nil trusted-namespace boundary (fail closed)")
+	}
+
 	return &Server{
 		c:                c,
 		reader:           reader,
@@ -55,6 +79,7 @@ func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int,
 		certReader:       certReader,
 		port:             port,
 		apiServerTimeout: apiServerTimeout,
+		trust:            trust,
 	}, nil
 }
 
@@ -116,9 +141,23 @@ func (s *Server) IsHealthy(ctx context.Context, request *HealthRequest) (*Health
 		return toResponse(selfNodeRemediationApis.ApiError)
 	}
 
-	// return healthy only if no snr matches that node
+	// return healthy only if no SNR from a trusted namespace matches that node.
+	// A foreign-namespace SNR that names this node is ignored: the
+	// trusted-namespace boundary (CVE-2026-133354) applies here exactly as it
+	// does in the reconcile loop. Without this check, a tenant with namespace
+	// edit could create an SNR in their own namespace and cause this server to
+	// report the node unhealthy to every peer that asks - peers would then
+	// stop heartbeating toward it and potentially fence it, bypassing the
+	// controller-side Gate entirely.
 	for i := range snrs.Items {
-		snrMatches, _, err := controller.IsSNRMatching(ctx, s.c, &snrs.Items[i], nodeName, request.GetMachineName(), s.log)
+		snr := &snrs.Items[i]
+		if !s.trust.IsTrusted(snr.GetNamespace()) {
+			s.log.Info("ignoring SelfNodeRemediation from untrusted namespace in health check",
+				"node", nodeName, "machine", request.MachineName,
+				"snr", snr.GetName(), "snrNamespace", snr.GetNamespace())
+			continue
+		}
+		snrMatches, _, err := controller.IsSNRMatching(ctx, s.c, snr, nodeName, request.GetMachineName(), s.log)
 		if err != nil {
 			s.log.Error(err, "failed to check if SNR matches node")
 			continue

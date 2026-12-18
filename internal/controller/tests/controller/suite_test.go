@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -65,6 +66,9 @@ var (
 	snrConfig                  *selfnoderemediationv1alpha1.SelfNodeRemediationConfig
 	apiConnectivityCheckConfig *apicheck.ApiConnectivityCheckConfig
 	cfg                        *rest.Config
+	// boundaryTrust is package-level so specs can pass it to the peerhealth
+	// server they start (the health-check serving path is gated too).
+	boundaryTrust *boundary.Trust
 )
 
 var unhealthyNodeNamespacedName = client.ObjectKey{
@@ -175,19 +179,35 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	fakeRecorder = record.NewFakeRecorder(1000)
+	// The trusted-namespace boundary mirrors a deployment in
+	// shared.Namespace; snrNamespace (where existing tests place CRs) is
+	// added as a trusted namespace the way the deployment-level env knob
+	// would. Foreign namespaces for the boundary tests are not in the set.
+	boundaryTrust, err = boundary.NewTrust(shared.Namespace, boundary.WithTrustedNamespaces(snrNamespace))
+	Expect(err).ToNot(HaveOccurred())
+	boundaryGate, err := boundary.NewGate(boundaryTrust,
+		boundary.WithClient(k8sClient),
+		boundary.WithRecorder(fakeRecorder),
+		boundary.WithKind("SelfNodeRemediation"),
+		boundary.WithOwnedFinalizers(controller.SNRFinalizer),
+	)
+	Expect(err).ToNot(HaveOccurred())
 	// reconciler for unhealthy node
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
 		Named("controller-test-unhealthy-node").
-		Complete(&controller.SelfNodeRemediationReconciler{
-			Client:                   k8sClient,
-			Log:                      ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("unhealthy node"),
-			Rebooter:                 rebooter,
-			RebootDurationCalculator: nil,
-			MyNodeName:               shared.UnhealthyNodeName,
-			MyNamespace:              shared.Namespace,
-			Recorder:                 fakeRecorder,
-			IsAgent:                  true,
+		Complete(&controller.GatedReconciler{
+			Gate: boundaryGate,
+			Next: &controller.SelfNodeRemediationReconciler{
+				Client:                   k8sClient,
+				Log:                      ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("unhealthy node"),
+				Rebooter:                 rebooter,
+				RebootDurationCalculator: nil,
+				MyNodeName:               shared.UnhealthyNodeName,
+				MyNamespace:              shared.Namespace,
+				Recorder:                 fakeRecorder,
+				IsAgent:                  true,
+			},
 		})
 	Expect(err).ToNot(HaveOccurred())
 
@@ -195,15 +215,18 @@ var _ = BeforeSuite(func() {
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
 		Named("controller-test-manager-node").
-		Complete(&controller.SelfNodeRemediationReconciler{
-			Client:                   k8sClient,
-			Log:                      ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("manager node"),
-			MyNodeName:               shared.PeerNodeName,
-			MyNamespace:              shared.Namespace,
-			Rebooter:                 nil,
-			RebootDurationCalculator: shared.MockRebootDurationCalculator{},
-			Recorder:                 fakeRecorder,
-			IsAgent:                  false,
+		Complete(&controller.GatedReconciler{
+			Gate: boundaryGate,
+			Next: &controller.SelfNodeRemediationReconciler{
+				Client:                   k8sClient,
+				Log:                      ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("manager node"),
+				MyNodeName:               shared.PeerNodeName,
+				MyNamespace:              shared.Namespace,
+				Rebooter:                 nil,
+				RebootDurationCalculator: shared.MockRebootDurationCalculator{},
+				Recorder:                 fakeRecorder,
+				IsAgent:                  false,
+			},
 		})
 	Expect(err).ToNot(HaveOccurred())
 

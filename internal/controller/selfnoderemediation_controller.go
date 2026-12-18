@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"github.com/medik8s/common/pkg/events"
 	"github.com/medik8s/common/pkg/resources"
 	"github.com/pkg/errors"
@@ -123,13 +124,21 @@ type SelfNodeRemediationReconciler struct {
 	MyNodeName               string
 	MyNamespace              string
 	IsAgent                  bool
+	// Gate enforces the trusted-namespace boundary: SelfNodeRemediation CRs
+	// outside the trusted namespaces (the operator's own namespace plus the
+	// openshift-workload-availability prefix) are ignored before any side
+	// effect. It is required; Reconcile fails closed if it is not wired.
+	Gate *boundary.Gate
 }
 
-// SetupWithManager sets up the controller with the Manager.
+// SetupWithManager sets up the controller with the Manager. The reconciler is
+// wrapped in a GatedReconciler so the trusted-namespace boundary runs before
+// any side effect while Reconcile itself stays unmodified (see
+// gated_reconciler.go for why that matters for backports).
 func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.SelfNodeRemediation{}).
-		Complete(r)
+		Complete(&GatedReconciler{Gate: r.Gate, Next: r})
 }
 
 //+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;update;delete;deletecollection
