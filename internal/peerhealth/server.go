@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"google.golang.org/grpc"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,6 +39,7 @@ var (
 
 type Server struct {
 	UnimplementedPeerHealthServer
+	trust            *boundary.Trust
 	c                client.Client
 	reader           client.Reader
 	log              logr.Logger
@@ -47,8 +49,12 @@ type Server struct {
 }
 
 // NewServer returns a new Server
-func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration) (*Server, error) {
+func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration, trust *boundary.Trust) (*Server, error) {
+	if trust == nil {
+		return nil, fmt.Errorf("missing trusted namespaces")
+	}
 	return &Server{
+		trust:            trust,
 		c:                c,
 		reader:           reader,
 		log:              log,
@@ -118,6 +124,10 @@ func (s *Server) IsHealthy(ctx context.Context, request *HealthRequest) (*Health
 
 	// return healthy only if no snr matches that node
 	for i := range snrs.Items {
+		if !s.trust.IsTrusted(snrs.Items[i].Namespace) {
+			s.log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", snrs.Items[i].Namespace, "name", snrs.Items[i].Name)
+			continue
+		}
 		snrMatches, _, err := controller.IsSNRMatching(ctx, s.c, &snrs.Items[i], nodeName, request.GetMachineName(), s.log)
 		if err != nil {
 			s.log.Error(err, "failed to check if SNR matches node")
