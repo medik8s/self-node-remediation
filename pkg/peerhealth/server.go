@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"google.golang.org/grpc"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,10 +45,30 @@ type Server struct {
 	certReader       certificates.CertStorageReader
 	port             int
 	apiServerTimeout time.Duration
+	// trust enforces the trusted-namespace boundary (CVE-2026-133354) at the
+	// health-check serving path: a SelfNodeRemediation CR created outside the
+	// trusted namespaces must never make this server report its node as
+	// unhealthy, regardless of whether the controller also ignores it. The
+	// peer-health server is a separate decision path from the reconcile loop
+	// - peers query it over gRPC and act on its verdict, so an ungated match
+	// here could lead peers to fence the node even though the controller
+	// never processed the foreign CR.
+	trust *boundary.Trust
 }
 
 // NewServer returns a new Server
-func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int, certReader certificates.CertStorageReader, apiServerTimeout time.Duration) (*Server, error) {
+func NewServer(
+	c client.Client,
+	reader client.Reader,
+	log logr.Logger,
+	port int,
+	certReader certificates.CertStorageReader,
+	apiServerTimeout time.Duration,
+	trust *boundary.Trust,
+) (*Server, error) {
+	if trust == nil {
+		return nil, fmt.Errorf("peer health server requires a non-nil trusted-namespace boundary (fail closed)")
+	}
 	return &Server{
 		c:                c,
 		reader:           reader,
@@ -55,6 +76,7 @@ func NewServer(c client.Client, reader client.Reader, log logr.Logger, port int,
 		certReader:       certReader,
 		port:             port,
 		apiServerTimeout: apiServerTimeout,
+		trust:            trust,
 	}, nil
 }
 
@@ -118,7 +140,14 @@ func (s *Server) IsHealthy(ctx context.Context, request *HealthRequest) (*Health
 
 	// return healthy only if no snr matches that node
 	for i := range snrs.Items {
-		snrMatches, _, err := controllers.IsSNRMatching(ctx, s.c, &snrs.Items[i], nodeName, request.GetMachineName(), s.log)
+		snr := &snrs.Items[i]
+		if !s.trust.IsTrusted(snr.GetNamespace()) {
+			s.log.Info("ignoring SelfNodeRemediation from untrusted namespace in health check",
+				"node", nodeName, "machine", request.GetMachineName(),
+				"selfNodeRemediation", snr.GetName(), "namespace", snr.GetNamespace())
+			continue
+		}
+		snrMatches, _, err := controllers.IsSNRMatching(ctx, s.c, snr, nodeName, request.GetMachineName(), s.log)
 		if err != nil {
 			s.log.Error(err, "failed to check if SNR matches node")
 			continue
