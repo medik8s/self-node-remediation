@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	//+kubebuilder:scaffold:imports
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -41,7 +43,6 @@ import (
 	"github.com/medik8s/self-node-remediation/pkg/apicheck"
 	"github.com/medik8s/self-node-remediation/pkg/certificates"
 	"github.com/medik8s/self-node-remediation/pkg/peers"
-	//+kubebuilder:scaffold:imports
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
@@ -137,6 +138,9 @@ var _ = BeforeSuite(func() {
 	err = k8sManager.Add(apiCheck)
 	Expect(err).ToNot(HaveOccurred())
 
+	configTrust, err := boundary.NewTrust(shared.Namespace)
+	Expect(err).NotTo(HaveOccurred())
+
 	// reconciler for unhealthy node
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
@@ -145,6 +149,7 @@ var _ = BeforeSuite(func() {
 			Client:     k8sClient,
 			Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("unhealthy node"),
 			MyNodeName: shared.UnhealthyNodeName,
+			Trust:      configTrust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 
@@ -156,6 +161,7 @@ var _ = BeforeSuite(func() {
 			Client:     k8sClient,
 			Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("peer node"),
 			MyNodeName: shared.PeerNodeName,
+			Trust:      configTrust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 
@@ -164,6 +170,7 @@ var _ = BeforeSuite(func() {
 		Client:     k8sClient,
 		Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("manager node"),
 		MyNodeName: shared.PeerNodeName,
+		Trust:      configTrust,
 	}
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
