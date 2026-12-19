@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -172,6 +173,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	fakeRecorder = record.NewFakeRecorder(1000)
+	trust, err := boundary.NewTrust(shared.Namespace)
+	Expect(err).NotTo(HaveOccurred())
 	// reconciler for unhealthy node
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
@@ -185,6 +188,7 @@ var _ = BeforeSuite(func() {
 			MyNamespace:              shared.Namespace,
 			Recorder:                 fakeRecorder,
 			IsAgent:                  true,
+			Trust:                    trust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 
@@ -201,6 +205,7 @@ var _ = BeforeSuite(func() {
 			RebootDurationCalculator: shared.MockRebootDurationCalculator{},
 			Recorder:                 fakeRecorder,
 			IsAgent:                  false,
+			Trust:                    trust,
 		})
 	Expect(err).ToNot(HaveOccurred())
 

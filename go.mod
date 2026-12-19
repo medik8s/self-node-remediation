@@ -9,7 +9,7 @@ toolchain go1.25.3
 require (
 	github.com/go-logr/logr v1.4.3
 	github.com/go-ping/ping v1.2.0
-	github.com/medik8s/common v1.17.0
+	github.com/medik8s/common v1.19.0
 	github.com/onsi/ginkgo/v2 v2.27.5
 	github.com/onsi/gomega v1.39.0
 	github.com/openshift/api v0.0.0-20260107143020-50517c6f4bfd // release-4.20
