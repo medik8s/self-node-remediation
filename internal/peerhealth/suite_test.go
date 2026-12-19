@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap/zapcore"
@@ -82,8 +83,12 @@ var _ = BeforeSuite(func() {
 		Reader: originalReader,
 	}
 
+	trust, err := boundary.NewTrust("default")
+	Expect(err).NotTo(HaveOccurred())
+
 	// we need a reconciler for getting last SNR namespace
 	snrReconciler = &controller.SelfNodeRemediationReconciler{
+		Trust:      trust,
 		Client:     k8sClient,
 		Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("peer node"),
 		MyNodeName: nodeName,

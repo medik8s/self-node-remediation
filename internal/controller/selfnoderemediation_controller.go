@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"github.com/medik8s/common/pkg/events"
 	"github.com/medik8s/common/pkg/resources"
 	"github.com/pkg/errors"
@@ -121,7 +122,7 @@ type SelfNodeRemediationReconciler struct {
 	Rebooter                 reboot.Rebooter
 	RebootDurationCalculator reboot.Calculator
 	MyNodeName               string
-	MyNamespace              string
+	Trust                    *boundary.Trust
 	IsAgent                  bool
 }
 
@@ -145,6 +146,12 @@ func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error
 //+kubebuilder:rbac:groups="",resources=namespaces,verbs=list;get;watch
 
 func (r *SelfNodeRemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {
+	// Check before dispatch so both the manager and the agent ignore foreign requests.
+	if req.Namespace == "" || !r.Trust.IsTrusted(req.Namespace) {
+		r.Log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", req.Namespace, "name", req.Name)
+		return ctrl.Result{}, nil
+	}
+
 	if r.IsAgent {
 		return r.ReconcileAgent(ctx, req)
 	}

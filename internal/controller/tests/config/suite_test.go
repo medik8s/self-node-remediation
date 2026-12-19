@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -137,11 +138,15 @@ var _ = BeforeSuite(func() {
 	err = k8sManager.Add(apiCheck)
 	Expect(err).ToNot(HaveOccurred())
 
+	trust, err := boundary.NewTrust(shared.Namespace)
+	Expect(err).NotTo(HaveOccurred())
+
 	// reconciler for unhealthy node
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
 		Named("config-test-unhealthy-node").
 		Complete(&controller.SelfNodeRemediationReconciler{
+			Trust:      trust,
 			Client:     k8sClient,
 			Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("unhealthy node"),
 			MyNodeName: shared.UnhealthyNodeName,
@@ -153,6 +158,7 @@ var _ = BeforeSuite(func() {
 		For(&selfnoderemediationv1alpha1.SelfNodeRemediation{}).
 		Named("config-test-peer-node").
 		Complete(&controller.SelfNodeRemediationReconciler{
+			Trust:      trust,
 			Client:     k8sClient,
 			Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("peer node"),
 			MyNodeName: shared.PeerNodeName,
@@ -161,6 +167,7 @@ var _ = BeforeSuite(func() {
 
 	// reconciler for manager on peer node
 	managerReconciler = &controller.SelfNodeRemediationReconciler{
+		Trust:      trust,
 		Client:     k8sClient,
 		Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("manager node"),
 		MyNodeName: shared.PeerNodeName,
