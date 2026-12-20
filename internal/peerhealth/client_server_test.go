@@ -3,15 +3,19 @@ package peerhealth
 import (
 	"context"
 	"fmt"
+	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/medik8s/self-node-remediation/v5/api"
 	"github.com/medik8s/self-node-remediation/v5/api/v1alpha1"
@@ -50,7 +54,7 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		}
 
 		By("Creating server")
-		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout)
+		phServer, err = NewServer(k8sClient, reader, ctrl.Log.WithName("peerhealth test").WithName("phServer"), 9000, certReader, apiServerTimeout, snrReconciler.Trust)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Starting server")
@@ -184,3 +188,18 @@ var _ = Describe("Checking health using grpc client and server", func() {
 		})
 	})
 })
+
+func TestPeerHealthIgnoresUntrustedRemediation(t *testing.T) {
+	g := NewWithT(t)
+	scheme := runtime.NewScheme()
+	g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+	snr := &v1alpha1.SelfNodeRemediation{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: nodeName}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(snr).Build()
+	trust, err := boundary.NewTrust("operator")
+	g.Expect(err).NotTo(HaveOccurred())
+	server, err := NewServer(c, c, ctrl.Log, 0, nil, time.Second, trust)
+	g.Expect(err).NotTo(HaveOccurred())
+	response, err := server.IsHealthy(t.Context(), &HealthRequest{NodeName: nodeName})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(api.HealthCheckResponseCode(response.Status)).To(Equal(api.Healthy))
+}
