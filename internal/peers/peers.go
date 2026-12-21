@@ -149,7 +149,7 @@ func (p *Peers) updatePeers(ctx context.Context, getSelector func() labels.Selec
 	if err := p.List(readerCtx, &nodes, client.MatchingLabelsSelector{Selector: getSelector()}); err != nil {
 		if apierrors.IsNotFound(err) {
 			// we are the only node at the moment... reset peerList
-			p.workerPeersAddresses = []v1.PodIP{}
+			setAddresses([]v1.PodIP{})
 		}
 		p.log.Error(err, "failed to update peer list")
 		return pkgerrors.Wrap(err, "failed to update peer list")
