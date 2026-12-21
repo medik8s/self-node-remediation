@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	snrNamespace = "default"
+	snrNamespace = shared.Namespace
 )
 
 var _ = Describe("SNR Controller", func() {
