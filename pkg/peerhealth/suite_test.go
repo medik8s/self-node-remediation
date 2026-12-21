@@ -39,7 +39,7 @@ var reader *ReaderWrapper
 
 // peerTrust mirrors a deployment in an operator namespace that also trusts
 // the "default" namespace where the existing specs place their CRs. The
-// boundary specs create CRs in namespaces outside this set.
+// boundary spec creates SNR CRs in namespaces outside this set.
 var peerTrust *boundary.Trust
 var testEnv *envtest.Environment
 var snrReconciler *controllers.SelfNodeRemediationReconciler

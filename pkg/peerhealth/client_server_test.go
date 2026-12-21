@@ -183,4 +183,41 @@ var _ = Describe("Checking health using grpc client and server", func() {
 			Expect(api.HealthCheckResponseCode(resp.Status)).To(Equal(api.ApiError))
 		})
 	})
+
+	It("ignores SelfNodeRemediation from an untrusted namespace and honors trusted ones", func() {
+		By("creating an SNR in an untrusted namespace")
+		tenantNamespace := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-boundary"}}
+		err := k8sClient.Create(context.Background(), tenantNamespace)
+		if !errors.IsAlreadyExists(err) {
+			Expect(err).ToNot(HaveOccurred())
+		}
+		DeferCleanup(k8sClient.Delete, tenantNamespace)
+
+		untrustedSNR := &v1alpha1.SelfNodeRemediation{
+			ObjectMeta: metav1.ObjectMeta{Name: "boundary-node", Namespace: tenantNamespace.Name},
+		}
+		Expect(k8sClient.Create(context.Background(), untrustedSNR)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, untrustedSNR)
+
+		By("checking the health check ignores it and reports the node healthy")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		Eventually(func() bool {
+			resp, err := phClient.IsHealthy(ctx, &HealthRequest{NodeName: "boundary-node"})
+			return err == nil && api.HealthCheckResponseCode(resp.Status) == api.Healthy
+		}, time.Second*5, time.Millisecond*250).Should(BeTrue())
+
+		By("creating a trusted-namespace SNR naming the same node")
+		trustedSNR := &v1alpha1.SelfNodeRemediation{
+			ObjectMeta: metav1.ObjectMeta{Name: "boundary-node", Namespace: "default"},
+		}
+		Expect(k8sClient.Create(context.Background(), trustedSNR)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, trustedSNR)
+
+		By("checking the verdict flips to unhealthy while the untrusted SNR alone did not")
+		Eventually(func() bool {
+			resp, err := phClient.IsHealthy(ctx, &HealthRequest{NodeName: "boundary-node"})
+			return err == nil && api.HealthCheckResponseCode(resp.Status) == api.Unhealthy
+		}, time.Second*5, time.Millisecond*250).Should(BeTrue())
+	})
 })
