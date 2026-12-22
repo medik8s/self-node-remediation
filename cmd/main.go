@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"github.com/pkg/errors"
 	"go.uber.org/zap/zapcore"
 
@@ -295,6 +296,11 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 			"env var name", nodeNameEnvVar)
 	}
 
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
+	if err != nil {
+		setupLog.Error(err, "invalid operator namespace")
+		os.Exit(1)
+	}
 	snrReconciler := &controller.SelfNodeRemediationReconciler{
 		Client:                   mgr.GetClient(),
 		Log:                      ctrl.Log.WithName("controller").WithName("SelfNodeRemediation"),
@@ -303,7 +309,7 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 		Rebooter:                 nil,
 		RebootDurationCalculator: calculator,
 		MyNodeName:               myNodeName,
-		MyNamespace:              ns,
+		Trust:                    trust,
 		IsAgent:                  false,
 	}
 
@@ -433,15 +439,20 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 		os.Exit(1)
 	}
 
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
+	if err != nil {
+		setupLog.Error(err, "invalid operator namespace")
+		os.Exit(1)
+	}
 	snrReconciler := &controller.SelfNodeRemediationReconciler{
-		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controllers").WithName("SelfNodeRemediation"),
-		Scheme:      mgr.GetScheme(),
-		Recorder:    mgr.GetEventRecorderFor("SelfNodeRemediation"),
-		Rebooter:    rebooter,
-		MyNodeName:  myNodeName,
-		MyNamespace: ns,
-		IsAgent:     true,
+		Client:     mgr.GetClient(),
+		Log:        ctrl.Log.WithName("controllers").WithName("SelfNodeRemediation"),
+		Scheme:     mgr.GetScheme(),
+		Recorder:   mgr.GetEventRecorderFor("SelfNodeRemediation"),
+		Rebooter:   rebooter,
+		MyNodeName: myNodeName,
+		Trust:      trust,
+		IsAgent:    true,
 	}
 
 	if err = snrReconciler.SetupWithManager(mgr); err != nil {
@@ -451,7 +462,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 
 	setupLog.Info("init grpc server")
 	// TODO make port configurable?
-	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), peerHealthDefaultPort, certReader, apiServerTimeout)
+	server, err := peerhealth.NewServer(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log.WithName("peerhealth").WithName("server"), peerHealthDefaultPort, certReader, apiServerTimeout, trust)
 	if err != nil {
 		setupLog.Error(err, "failed to init grpc server")
 		os.Exit(1)
