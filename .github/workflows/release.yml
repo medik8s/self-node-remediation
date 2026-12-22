@@ -57,7 +57,7 @@ jobs:
           registry: quay.io
 
       - name: Build and push versioned CSV and images
-        run: VERSION=$VERSION PREVIOUS_VERSION=$PREVIOUS_VERSION make container-build-community container-push
+        run: VERSION=$VERSION PREVIOUS_VERSION=$PREVIOUS_VERSION make IMAGE_TAG=v$VERSION container-build-community container-push
 
       - name: Create release with manifests, for tags
         # https://github.com/marketplace/actions/github-release-create-update-and-upload-assets
