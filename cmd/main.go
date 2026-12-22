@@ -355,7 +355,7 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 			"env var name", nodeNameEnvVar)
 	}
 
-	trust, err := boundary.NewTrust(ns)
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
 	if err != nil {
 		setupLog.Error(err, "invalid operator namespace")
 		os.Exit(1)
@@ -503,7 +503,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 		os.Exit(1)
 	}
 
-	trust, err := boundary.NewTrust(ns)
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
 	if err != nil {
 		setupLog.Error(err, "invalid operator namespace")
 		os.Exit(1)
