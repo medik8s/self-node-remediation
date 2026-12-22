@@ -199,7 +199,7 @@ func initSelfNodeRemediationManager(mgr manager.Manager) {
 	// namespace plus the openshift-workload-availability prefix. Fail fast:
 	// an operator that cannot build its boundary must not run, because it
 	// would honor tenant-created CRs again.
-	trust, err := boundary.NewTrust(ns)
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
 	if err != nil {
 		setupLog.Error(err, "failed to build the trusted-namespace boundary")
 		os.Exit(1)
@@ -295,7 +295,7 @@ func initSelfNodeRemediationAgent(mgr manager.Manager) {
 	// Same trusted-namespace boundary as the manager: the agent must ignore
 	// foreign-namespace CRs too (it is the component that reboots the node,
 	// and its peer-health server is the health-check endpoint peers query).
-	trust, err := boundary.NewTrust(ns)
+	trust, err := boundary.NewTrust(ns, boundary.WithTrustedNamespaces("openshift-machine-api"))
 	if err != nil {
 		setupLog.Error(err, "failed to build the trusted-namespace boundary")
 		os.Exit(1)
