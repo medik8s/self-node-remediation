@@ -223,6 +223,7 @@ docker-build-check: check
 	docker build -t ${IMG} .
 
 .PHONY: bundle-build-community
+bundle-build-community: BUNDLE_OPERATOR_IMG = $(IMG)
 bundle-build-community: bundle-community-k8s ## Run bundle community changes in CSV, and then build the bundle image.
 	docker build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
 
@@ -308,7 +309,7 @@ export CSV ?= "./bundle/manifests/$(OPERATOR_NAME).clusterserviceversion.yaml"
 bundle: verify-previous-version manifests operator-sdk kustomize envsubst ## Generate bundle manifests and metadata, then validate generated files.
 	$(OPERATOR_SDK) generate kustomize manifests -q
 	cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_OPERATOR_IMG)
-	$(KUSTOMIZE) build config/manifests | $(ENVSUBST) | $(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)
+	$(KUSTOMIZE) build config/manifests | IMG=$(BUNDLE_OPERATOR_IMG) $(ENVSUBST) | $(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)
 	$(MAKE) add-replaces-field VERSION=$(VERSION) PREVIOUS_VERSION=$(PREVIOUS_VERSION)
 	$(MAKE) bundle-validate
 
@@ -316,14 +317,14 @@ bundle: verify-previous-version manifests operator-sdk kustomize envsubst ## Gen
 bundle-community-k8s: bundle add-community-edition-to-display-name ## Generate bundle manifests and metadata customized to k8s community release, then validate generated files.
 	# Note that k8s 1.25+ needs PSA label
 	sed -r -i "s|by default\.|by default.\n    Note that prior to installing SNR on a Kubernetes 1.25+ cluster, a user must manually set a [privileged PSA label](https://kubernetes.io/docs/tasks/configure-pod-container/enforce-standards-namespace-labels/) on SNR's namespace. It gives SNR's agents permissions to reboot the node (in case it needs to be remediated).|;" ${CSV}
-	$(MAKE) bundle-update
+	$(MAKE) bundle-update BUNDLE_OPERATOR_IMG=$(BUNDLE_OPERATOR_IMG)
 
 .PHONY: bundle-community-okd
 bundle-community-okd: bundle add-community-edition-to-display-name ## Generate bundle manifests and metadata customized to Red Hat community release
 	$(MAKE) add-replaces-field
 	$(MAKE) add-ocp-annotations
 	echo -e "\n  # Annotations for OCP\n  com.redhat.openshift.versions: \"v${OCP_VERSION}\"" >> bundle/metadata/annotations.yaml
-	$(MAKE) bundle-update
+	$(MAKE) bundle-update BUNDLE_OPERATOR_IMG=$(BUNDLE_OPERATOR_IMG)
 
 
 .PHONY: add-ocp-annotations
@@ -378,6 +379,7 @@ bundle-validate: operator-sdk ## Validate the bundle directory with additional v
 	$(OPERATOR_SDK) bundle validate ./bundle --select-optional suite=operatorframework
 	
 .PHONY: bundle-build
+bundle-build: BUNDLE_OPERATOR_IMG = $(IMG)
 bundle-build: bundle bundle-update ## Build the bundle image.
 	docker build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
 
