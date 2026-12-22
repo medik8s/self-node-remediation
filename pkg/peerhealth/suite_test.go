@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medik8s/common/pkg/boundary"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap/zapcore"
@@ -35,6 +36,11 @@ const nodeName = "somenode"
 var cfg *rest.Config
 var k8sClient client.Client
 var reader *ReaderWrapper
+
+// peerTrust mirrors a deployment in an operator namespace that also trusts
+// the "default" namespace where the existing specs place their CRs. The
+// boundary specs create CRs in namespaces outside this set.
+var peerTrust *boundary.Trust
 var testEnv *envtest.Environment
 var snrReconciler *controllers.SelfNodeRemediationReconciler
 var cancelFunc context.CancelFunc
@@ -83,12 +89,15 @@ var _ = BeforeSuite(func() {
 	}
 
 	// we need a reconciler for getting last SNR namespace
+	peerTrust, err = boundary.NewTrust("self-node-remediation", boundary.WithTrustedNamespaces("default"))
+	Expect(err).ToNot(HaveOccurred())
 	snrReconciler = &controllers.SelfNodeRemediationReconciler{
 		Client:     k8sClient,
 		Log:        ctrl.Log.WithName("controllers").WithName("self-node-remediation-controller").WithName("peer node"),
 		MyNodeName: nodeName,
 		Recorder:   record.NewFakeRecorder(1000),
 	}
+	snrReconciler.Trust = peerTrust
 	err = snrReconciler.SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 

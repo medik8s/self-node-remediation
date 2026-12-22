@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/medik8s/common/pkg/boundary"
 	"github.com/medik8s/common/pkg/events"
 	"github.com/medik8s/common/pkg/resources"
 	"github.com/pkg/errors"
@@ -123,6 +124,12 @@ type SelfNodeRemediationReconciler struct {
 	MyNodeName               string
 	MyNamespace              string
 	IsAgent                  bool
+	// Trust enforces the trusted-namespace boundary (CVE-2026-133354):
+	// SelfNodeRemediation CRs outside the trusted namespaces (the operator's
+	// own namespace plus the openshift-workload-availability prefix) are
+	// ignored before any side effect. It is required; SetupWithManager fails
+	// when it cannot be built, and a nil Trust trusts nothing (fail closed).
+	Trust *boundary.Trust
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -145,6 +152,12 @@ func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error
 //+kubebuilder:rbac:groups="",resources=namespaces,verbs=list;get;watch
 
 func (r *SelfNodeRemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {
+	// Check before dispatch so both the manager and the agent ignore foreign requests.
+	if r.Trust == nil || !r.Trust.IsTrusted(req.Namespace) {
+		r.Log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", req.Namespace, "name", req.Name)
+		return ctrl.Result{}, nil
+	}
+
 	if r.IsAgent {
 		return r.ReconcileAgent(ctx, req)
 	}
