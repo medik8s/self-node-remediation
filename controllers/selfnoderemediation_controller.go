@@ -135,8 +135,9 @@ type SelfNodeRemediationReconciler struct {
 	// Trust enforces the trusted-namespace boundary (CVE-2026-133354):
 	// SelfNodeRemediation CRs outside the trusted namespaces (the operator's
 	// own namespace plus the openshift-workload-availability prefix) are
-	// ignored before any side effect. It is required; SetupWithManager fails
-	// when it cannot be built, and a nil Trust trusts nothing (fail closed).
+	// ignored before any side effect. Main fails fast when it cannot be
+	// built, and a nil Trust makes Reconcile ignore every request (fail
+	// closed).
 	Trust *boundary.Trust
 }
 
@@ -160,8 +161,10 @@ func (r *SelfNodeRemediationReconciler) SetupWithManager(mgr ctrl.Manager) error
 //+kubebuilder:rbac:groups="",resources=namespaces,verbs=list;get;watch
 
 func (r *SelfNodeRemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (returnResult ctrl.Result, returnErr error) {
-	// Check before dispatch so both the manager and the agent ignore foreign requests.
-	if r.Trust == nil || !r.Trust.IsTrusted(req.Namespace) {
+	// Check before dispatch so both the manager and the agent ignore foreign
+	// requests. The empty-namespace term is load-bearing: Trust.IsTrusted("")
+	// is true for cluster-scoped objects.
+	if req.Namespace == "" || r.Trust == nil || !r.Trust.IsTrusted(req.Namespace) {
 		r.Log.Info("Ignoring SelfNodeRemediation in untrusted namespace", "namespace", req.Namespace, "name", req.Name)
 		return ctrl.Result{}, nil
 	}
