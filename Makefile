@@ -46,10 +46,11 @@ BLUE_ICON_PATH = "./config/assets/snr_icon_blue.png"
 # To re-generate a bundle for another specific version without changing the standard setup, you can:
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
-DEFAULT_VERSION := 0.0.1
+DEFAULT_VERSION := 0.11.3
+DEFAULT_PREVIOUS_VERSION := 0.11.2
 CI_VERSION := 9.9.9-ci
 VERSION ?= $(DEFAULT_VERSION)
-PREVIOUS_VERSION ?= $(DEFAULT_VERSION)
+PREVIOUS_VERSION ?= $(if $(filter $(DEFAULT_VERSION),$(VERSION)),$(DEFAULT_PREVIOUS_VERSION))
 export VERSION
 
 CHANNELS = stable
@@ -104,6 +105,7 @@ BUNDLE_IMG ?= $(IMAGE_TAG_BASE)-operator-bundle:$(IMAGE_TAG)
 
 # Image URL to use all building/pushing image targets
 export IMG ?= $(IMAGE_TAG_BASE)-operator:$(IMAGE_TAG)
+BUNDLE_OPERATOR_IMG = $(if $(filter file,$(origin IMG)),$(IMAGE_TAG_BASE)-operator:v$(VERSION),$(IMG))
 
 # Get the currently used golang install path (in GOPATH/bin.old, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -221,6 +223,7 @@ docker-build-check: check
 	docker build -t ${IMG} .
 
 .PHONY: bundle-build-community
+bundle-build-community: BUNDLE_OPERATOR_IMG = $(IMG)
 bundle-build-community: bundle-community-k8s ## Run bundle community changes in CSV, and then build the bundle image.
 	docker build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
 
@@ -303,24 +306,25 @@ DEFAULT_ICON_BASE64 := $(shell base64 --wrap=0 ${BLUE_ICON_PATH})
 export ICON_BASE64 ?= ${DEFAULT_ICON_BASE64}
 export CSV ?= "./bundle/manifests/$(OPERATOR_NAME).clusterserviceversion.yaml"
 .PHONY: bundle
-bundle: manifests operator-sdk kustomize envsubst ## Generate bundle manifests and metadata, then validate generated files.
+bundle: verify-previous-version manifests operator-sdk kustomize envsubst ## Generate bundle manifests and metadata, then validate generated files.
 	$(OPERATOR_SDK) generate kustomize manifests -q
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
-	$(KUSTOMIZE) build config/manifests | $(ENVSUBST) | $(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_OPERATOR_IMG)
+	$(KUSTOMIZE) build config/manifests | IMG=$(BUNDLE_OPERATOR_IMG) $(ENVSUBST) | $(OPERATOR_SDK) generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)
+	$(MAKE) add-replaces-field VERSION=$(VERSION) PREVIOUS_VERSION=$(PREVIOUS_VERSION)
 	$(MAKE) bundle-validate
 
 .PHONY: bundle-community-k8s
 bundle-community-k8s: bundle add-community-edition-to-display-name ## Generate bundle manifests and metadata customized to k8s community release, then validate generated files.
 	# Note that k8s 1.25+ needs PSA label
 	sed -r -i "s|by default\.|by default.\n    Note that prior to installing SNR on a Kubernetes 1.25+ cluster, a user must manually set a [privileged PSA label](https://kubernetes.io/docs/tasks/configure-pod-container/enforce-standards-namespace-labels/) on SNR's namespace. It gives SNR's agents permissions to reboot the node (in case it needs to be remediated).|;" ${CSV}
-	$(MAKE) bundle-update
+	$(MAKE) bundle-update BUNDLE_OPERATOR_IMG=$(BUNDLE_OPERATOR_IMG)
 
 .PHONY: bundle-community-okd
 bundle-community-okd: bundle add-community-edition-to-display-name ## Generate bundle manifests and metadata customized to Red Hat community release
 	$(MAKE) add-replaces-field
 	$(MAKE) add-ocp-annotations
 	echo -e "\n  # Annotations for OCP\n  com.redhat.openshift.versions: \"v${OCP_VERSION}\"" >> bundle/metadata/annotations.yaml
-	$(MAKE) bundle-update
+	$(MAKE) bundle-update BUNDLE_OPERATOR_IMG=$(BUNDLE_OPERATOR_IMG)
 
 
 .PHONY: add-ocp-annotations
@@ -341,22 +345,16 @@ add-community-edition-to-display-name: ##Add Community Edition suffix to operato
 
 
 .PHONY: add-replaces-field
-add-replaces-field: ## Add replaces field to the CSV
-	# add replaces field when building versioned bundle
-	@if [ $(VERSION) != $(DEFAULT_VERSION) ]; then \
-		if [ $(PREVIOUS_VERSION) == $(DEFAULT_VERSION) ]; then \
-			echo "Error: PREVIOUS_VERSION must be set for versioned builds"; \
-			exit 1; \
-		else \
-		  	# preferring sed here, in order to have "replaces" near "version" \
-			sed -r -i "/  version: $(VERSION)/ a\  replaces: $(OPERATOR_NAME).v$(PREVIOUS_VERSION)" ${CSV}; \
-		fi \
+add-replaces-field: verify-previous-version ## Add replaces field to the CSV
+	sed -r -i "/  replaces:.*/d" ${CSV}
+	@if [ -n "$(PREVIOUS_VERSION)" ]; then \
+		sed -r -i "/  version: $(VERSION)/ i\  replaces: $(OPERATOR_NAME).v$(PREVIOUS_VERSION)" ${CSV}; \
 	fi
 
 .PHONY: bundle-update
 bundle-update: verify-previous-version ## Update CSV fields and validate the bundle directory
 	# update container image in the metadata
-	sed -r -i "s|containerImage: .*|containerImage: ${IMG}|;" ${CSV}
+	sed -r -i "s|containerImage: .*|containerImage: $(BUNDLE_OPERATOR_IMG)|;" ${CSV}
 	# set creation date
 	sed -r -i "s|createdAt: \".*\"|createdAt: \"`date "+%Y-%m-%d %T" `\"|;" ${CSV}
 	# set skipRange
@@ -367,9 +365,13 @@ bundle-update: verify-previous-version ## Update CSV fields and validate the bun
 
 .PHONY: verify-previous-version
 verify-previous-version: ## Verifies that PREVIOUS_VERSION variable is set
-	@if [ $(VERSION) != $(DEFAULT_VERSION) ] && [ $(VERSION) != $(CI_VERSION) ] && [ $(PREVIOUS_VERSION) = $(DEFAULT_VERSION) ]; then \
+	@if [ "$(VERSION)" != "$(DEFAULT_VERSION)" ] && [ "$(VERSION)" != "$(CI_VERSION)" ] && [ -z "$(PREVIOUS_VERSION)" ]; then \
 		echo "Error: PREVIOUS_VERSION must be set for the selected VERSION"; \
     		exit 1; \
+	fi
+	@if [ -n "$(PREVIOUS_VERSION)" ] && [ "$(PREVIOUS_VERSION)" = "$(VERSION)" ]; then \
+		echo "Error: PREVIOUS_VERSION must differ from VERSION"; \
+		exit 1; \
 	fi
 
 .PHONY: bundle-validate
@@ -377,6 +379,7 @@ bundle-validate: operator-sdk ## Validate the bundle directory with additional v
 	$(OPERATOR_SDK) bundle validate ./bundle --select-optional suite=operatorframework
 	
 .PHONY: bundle-build
+bundle-build: BUNDLE_OPERATOR_IMG = $(IMG)
 bundle-build: bundle bundle-update ## Build the bundle image.
 	docker build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
 
@@ -523,7 +526,7 @@ verify-bundle: manifests bundle bundle-reset verify-no-changes ##Verifies bundle
 # Revert all version or build date related changes
 .PHONY: bundle-reset
 bundle-reset:
-	VERSION=0.0.1 $(MAKE) manifests bundle
+	$(MAKE) manifests bundle VERSION=$(DEFAULT_VERSION) IMG=$(IMAGE_TAG_BASE)-operator:v$(DEFAULT_VERSION) PREVIOUS_VERSION=$(DEFAULT_PREVIOUS_VERSION)
 	# empty creation date
 	sed -r -i "s|createdAt: .*|createdAt: \"\"|;" ${CSV}
 

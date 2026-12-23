@@ -5,11 +5,11 @@ metadata:
     alm-examples: '[]'
     capabilities: Basic Install
     categories: OpenShift Optional
-    containerImage: quay.io/medik8s/self-node-remediation-operator:latest
+    containerImage: quay.io/medik8s/self-node-remediation-operator:v0.11.3
     createdAt: "2022-11-06 08:57:52"
     description: Self Node Remediation Operator for remediate itself in case of a
       failure.
-    olm.skipRange: '>=0.4.0'
+    olm.skipRange: '>=0.4.0 <0.11.3'
     operatorframework.io/suggested-namespace: openshift-workload-availability
     operatorframework.io/suggested-namespace-template: '{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"openshift-workload-availability","annotations":{"openshift.io/node-selector":""}}}'
     repository: https://github.com/medik8s/self-node-remediation
@@ -129,4 +129,5 @@ spec:
   provider:
     name: Medik8s
     url: https://www.medik8s.io/
-  version: 0.0.0
+  replaces: self-node-remediation.v0.11.2
+  version: 0.11.3
