@@ -98,7 +98,7 @@ func (c *ApiConnectivityCheck) Start(ctx context.Context) error {
 		}
 		if failure != "" {
 			c.config.Log.Info(fmt.Sprintf("failed to check api server: %s", failure))
-			if isHealthy := c.isConsideredHealthy(); !isHealthy {
+			if isHealthy := c.isConsideredHealthy(ctx); !isHealthy {
 				// we have a problem on this node
 				c.config.Log.Error(err, "we are unhealthy, triggering a reboot")
 				if err := c.config.Rebooter.Reboot(); err != nil {
@@ -110,7 +110,44 @@ func (c *ApiConnectivityCheck) Start(ctx context.Context) error {
 			return
 		}
 
-		// reset error count after a successful API call
+		// On control plane nodes, a passing readyz check may be a false positive:
+		// the local API server responds 200 even when network-isolated because
+		// /readyz does not check etcd connectivity. Verify CP peer health before
+		// concluding the node is healthy.
+		if c.isControlPlane() {
+			// Directly check peer reachability to detect isolation.
+			// Skip errorCount threshold since readyz succeeded (not an API error).
+			canBeReached, cpUnhealthy := c.getControlPlanePeersStatus(ctx)
+
+			// If CP peers say we're unhealthy, trigger remediation immediately
+			if cpUnhealthy {
+				c.config.Log.Info("CP peers report this node as unhealthy, triggering reboot")
+				if err := c.config.Rebooter.Reboot(); err != nil {
+					c.config.Log.Error(err, "failed to trigger reboot")
+				}
+				return
+			}
+
+			// If no CP peers are reachable, readyz was a false positive
+			// BUT: only treat as isolation if peers actually exist
+			peersExist := len(c.config.Peers.GetPeersAddresses(peers.ControlPlane)) > 0
+			if !canBeReached && peersExist {
+				// Note: If 2/3 CPs are dead (not isolated), this remediates the survivor.
+				// Acceptable since cluster already lacks quorum and is non-functional.
+				c.config.Log.Info("CP node: readyz passed but no CP peers reachable, treating as failure")
+				if isHealthy := c.isConsideredHealthy(ctx); !isHealthy {
+					c.config.Log.Info("CP isolation detected despite passing readyz, triggering reboot")
+					if err := c.config.Rebooter.Reboot(); err != nil {
+						c.config.Log.Error(err, "failed to trigger reboot")
+					}
+				} else {
+					c.config.Log.Info("not all peers confirmed isolation, waiting for threshold")
+				}
+				return
+			}
+		}
+
+		// reset error count after a fully successful check
 		c.errorCount = 0
 
 	}, c.config.CheckInterval)
@@ -118,17 +155,25 @@ func (c *ApiConnectivityCheck) Start(ctx context.Context) error {
 	return nil
 }
 
+// isControlPlane returns true if this node is a control plane node.
+func (c *ApiConnectivityCheck) isControlPlane() bool {
+	return c.controlPlaneManager != nil && c.controlPlaneManager.IsControlPlane()
+}
+
 // isConsideredHealthy keeps track of the number of errors reported, and when a certain amount of error occur within a certain
 // time, ask peers if this node is healthy. Returns if the node is considered to be healthy or not.
-func (c *ApiConnectivityCheck) isConsideredHealthy() bool {
+func (c *ApiConnectivityCheck) isConsideredHealthy(ctx context.Context) bool {
 	workerPeersResponse := c.getWorkerPeersResponse()
-	isWorkerNode := c.controlPlaneManager == nil || !c.controlPlaneManager.IsControlPlane()
-	if isWorkerNode {
+	if !c.isControlPlane() {
 		return workerPeersResponse.IsHealthy
-	} else {
-		return c.controlPlaneManager.IsControlPlaneHealthy(workerPeersResponse, c.canOtherControlPlanesBeReached())
+	}
+	canBeReached, cpUnhealthy := c.getControlPlanePeersStatus(ctx)
+	if cpUnhealthy {
+		c.config.Log.Info("Peer control plane nodes reported this node as unhealthy, triggering remediation")
+		return false
 	}
 
+	return c.controlPlaneManager.IsControlPlaneHealthy(workerPeersResponse, canBeReached)
 }
 
 func (c *ApiConnectivityCheck) getWorkerPeersResponse() peers.Response {
@@ -232,19 +277,44 @@ func (c *ApiConnectivityCheck) getWorkerPeersResponse() peers.Response {
 
 }
 
-func (c *ApiConnectivityCheck) canOtherControlPlanesBeReached() bool {
+// getControlPlanePeersStatus contacts peer control plane nodes and returns whether they can be reached
+// and whether they consider this node unhealthy (i.e. a SNR CR exists for it).
+func (c *ApiConnectivityCheck) getControlPlanePeersStatus(ctx context.Context) (canBeReached bool, consideredUnhealthy bool) {
+	canBeReached, consideredUnhealthy = c.dialControlPlanePeers()
+	if !canBeReached {
+		// Every dial failed. Before trusting that as isolation, rule out the
+		// cheaper explanation: our cached peer IPs are stale (e.g. a DaemonSet
+		// rollout replaced peer pods since Peers' last scheduled refresh) rather
+		// than the peers actually being unreachable. Force a refresh and retry once.
+		refreshCtx, cancel := context.WithTimeout(ctx, c.config.ApiServerTimeout)
+		err := c.config.Peers.RefreshControlPlanePeersForIsolationCheck(refreshCtx)
+		cancel()
+		if err != nil {
+			c.config.Log.Info("peer refresh after failed dial also failed, trusting original result", "error", err)
+		} else {
+			canBeReached, consideredUnhealthy = c.dialControlPlanePeers()
+		}
+	}
+
+	return canBeReached, consideredUnhealthy
+}
+
+// dialControlPlanePeers contacts peer control plane nodes using whatever
+// addresses Peers currently has cached, and returns whether any of them
+// could be reached and whether they consider this node unhealthy.
+func (c *ApiConnectivityCheck) dialControlPlanePeers() (canBeReached bool, consideredUnhealthy bool) {
 	peersToAsk := c.config.Peers.GetPeersAddresses(peers.ControlPlane)
 	numOfControlPlanePeers := len(peersToAsk)
 	if numOfControlPlanePeers == 0 {
 		c.config.Log.Info("Peers list is empty and / or couldn't be retrieved from server, other control planes can't be reached")
-		return false
+		return false, false
 	}
 
 	chosenPeersIPs := c.popPeerIPs(&peersToAsk, numOfControlPlanePeers)
 	healthyResponses, unhealthyResponses, apiErrorsResponses, _ := c.getHealthStatusFromPeers(chosenPeersIPs)
 
 	// Any response is an indication of communication with a peer
-	return (healthyResponses + unhealthyResponses + apiErrorsResponses) > 0
+	return (healthyResponses + unhealthyResponses + apiErrorsResponses) > 0, unhealthyResponses > 0
 }
 
 func (c *ApiConnectivityCheck) popPeerIPs(peersIPs *[]corev1.PodIP, count int) []corev1.PodIP {
