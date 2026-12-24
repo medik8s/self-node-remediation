@@ -172,6 +172,43 @@ var _ = Describe("SNR Controller", func() {
 				})
 			})
 		})
+
+		Context("node's is-reboot-capable annotation is true but the agent isn't running", func() {
+			//a stopped agent disarmed the watchdog, and the annotation keeps the value of the last start
+			var podStatus corev1.PodStatus
+
+			JustBeforeEach(func() {
+				createSelfNodeRemediationPodWithStatus(podStatus)
+				verifySelfNodeRemediationPodExist()
+				createSNR(snr, v1alpha1.ResourceDeletionRemediationStrategy)
+			})
+
+			When("the agent pod didn't start yet", func() {
+				BeforeEach(func() {
+					podStatus = corev1.PodStatus{Phase: corev1.PodPending}
+				})
+
+				It("snr should not have finalizers", func() {
+					testNoFinalizer(snr)
+				})
+			})
+
+			When("the agent pod is in a crash loop", func() {
+				BeforeEach(func() {
+					podStatus = corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						ContainerStatuses: []corev1.ContainerStatus{{
+							Name:  "foo",
+							State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+						}},
+					}
+				})
+
+				It("snr should not have finalizers", func() {
+					testNoFinalizer(snr)
+				})
+			})
+		})
 	})
 
 	Context("Unhealthy node with api-server access", func() {
@@ -1141,7 +1178,20 @@ func createSNR(snr *v1alpha1.SelfNodeRemediation, strategy v1alpha1.RemediationS
 	ExpectWithOffset(1, k8sClient.Client.Create(context.TODO(), snr)).To(Succeed(), "failed to create snr CR")
 }
 
+// createSelfNodeRemediationPod creates a started agent pod on an unreachable node: kubelet's last report is that the
+// container is running, and the control plane has set the Ready condition to false
 func createSelfNodeRemediationPod() {
+	createSelfNodeRemediationPodWithStatus(corev1.PodStatus{
+		Phase:      corev1.PodRunning,
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}},
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name:  "foo",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	})
+}
+
+func createSelfNodeRemediationPodWithStatus(status corev1.PodStatus) {
 	pod := &corev1.Pod{}
 	pod.Spec.NodeName = shared.UnhealthyNodeName
 	pod.Labels = map[string]string{"app.kubernetes.io/name": "self-node-remediation",
@@ -1155,6 +1205,9 @@ func createSelfNodeRemediationPod() {
 	}
 	pod.Spec.Containers = []corev1.Container{container}
 	ExpectWithOffset(1, k8sClient.Client.Create(context.Background(), pod)).To(Succeed())
+
+	pod.Status = status
+	ExpectWithOffset(1, k8sClient.Client.Status().Update(context.Background(), pod)).To(Succeed())
 }
 
 func deleteSelfNodeRemediationPod() {

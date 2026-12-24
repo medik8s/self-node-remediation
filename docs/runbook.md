@@ -73,7 +73,7 @@ Verify **`kubectl version`** / **`Server Version`** vs operator expectations if 
 
 1. **SNR CR** — phase stuck? **`lastError`**? **Conditions**? **Events** on the SNR?
 2. **Target identity** — **`kubectl get snr -n <ns> <name> -o yaml`**: align **`metadata.name`**, annotation **`remediation.medik8s.io/node-name`**, and (if **Machine**-owned) **`Machine.status.nodeRef`** (`kubectl get machine`).
-3. **Agent on node** — SNR agent **pod** scheduled? Annotation **`is-reboot-capable.self-node-remediation.medik8s.io=true`**?
+3. **Agent on node** — SNR agent **pod** scheduled and started (not **`Pending`** or in **`CrashLoopBackOff`**)? Annotation **`is-reboot-capable.self-node-remediation.medik8s.io=true`**?
 4. **Exclude label** — Node has **`remediation.medik8s.io/exclude-from-remediation=true`**? Remediation is skipped; look for **`RemediationSkipped`** on the SNR.
 5. **Node taints / finalizer** — **`kubectl describe node <node>`**: **`remediation.medik8s.io/self-node-remediation`** (NoSchedule), **`node.kubernetes.io/out-of-service`** when using OOS strategy; SNR **`self-node-remediation.medik8s.io/snr-finalizer`** until cleanup completes.
 6. **Peers** — enough nodes? **`minPeersForRemediation`**? Network **TCP** to peer IPs on **`hostPort`**? With **`peerTopologyKey`**, the agent logs whether failure domain awareness is active, and why not.

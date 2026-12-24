@@ -31,3 +31,17 @@ func GetSelfNodeRemediationAgentPod(nodeName string, r client.Reader) (*v1.Pod, 
 
 	return nil, errors.New("failed to find self node remediation pod matching the given node")
 }
+
+// IsAgentPodStarted returns false as long as the containers of the given agent pod didn't start, or wait for a restart.
+// Note that the Ready condition can't be used for this: it is set to false for all pods of an unreachable node.
+func IsAgentPodStarted(pod *v1.Pod) bool {
+	if pod.Status.Phase == v1.PodPending {
+		return false
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.State.Waiting != nil {
+			return false
+		}
+	}
+	return true
+}

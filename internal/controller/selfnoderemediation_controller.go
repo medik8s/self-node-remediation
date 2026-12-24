@@ -615,8 +615,17 @@ func (r *SelfNodeRemediationReconciler) didIRebootMyself(snr *v1alpha1.SelfNodeR
 // this boils down to check if it has an assigned self node remediation pod, and the reboot-capable annotation
 func (r *SelfNodeRemediationReconciler) isNodeRebootCapable(node *corev1.Node) bool {
 	//make sure that the unhealthy node has self node remediation pod on it which can reboot it
-	if _, err := utils.GetSelfNodeRemediationAgentPod(node.Name, r.Client); err != nil {
+	agentPod, err := utils.GetSelfNodeRemediationAgentPod(node.Name, r.Client)
+	if err != nil {
 		r.logger.Error(err, "failed to get self node remediation agent pod resource")
+		return false
+	}
+
+	// an agent which was stopped disarmed the watchdog, and the is-reboot-capable annotation keeps the value of its last start.
+	// So without a started agent the node might not reboot
+	if !utils.IsAgentPodStarted(agentPod) {
+		r.logger.Error(errors.New("self node remediation agent pod isn't started, which means the node might not reboot when we'll delete the node. Skipping remediation"),
+			"", "pod", agentPod.Name, "phase", agentPod.Status.Phase)
 		return false
 	}
 

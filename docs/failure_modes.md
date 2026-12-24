@@ -52,7 +52,7 @@ Config defaults (override via **`SelfNodeRemediationConfig`**): **`apiCheckInter
 
 ### 3.1 Node not “reboot capable”
 
-- **Detection:** **`isNodeRebootCapable`** — missing SNR **agent pod** on node via **`GetSelfNodeRemediationAgentPod`**, or node annotation **`is-reboot-capable.self-node-remediation.medik8s.io`** ≠ **`true`**.
+- **Detection:** **`isNodeRebootCapable`** — missing SNR **agent pod** on node via **`GetSelfNodeRemediationAgentPod`**, agent pod which didn't start or waits for a restart (**`IsAgentPodStarted`**: e.g. during a rollout, **`ImagePullBackOff`**, **`CrashLoopBackOff`**), or node annotation **`is-reboot-capable.self-node-remediation.medik8s.io`** ≠ **`true`**.
 - **Behaviour:** **`prepareReboot`** returns error **“Node is not capable to reboot itself”** → exponential backoff; avoids deleting workloads while node might still run workloads unsafely.
 
 ### 3.2 Peer / API false positives (agent)
