@@ -2,7 +2,7 @@ package version
 
 var (
 	// Version is the operator version
-	Version = "5.8.2"
+	Version = "5.8.3"
 	// GitCommit is the current git commit hash
 	GitCommit = "n/a"
 	// BuildDate is the build date
